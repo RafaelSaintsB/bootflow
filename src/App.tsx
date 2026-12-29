@@ -9,18 +9,22 @@ import {
   Settings,
   PauseCircle,
   Loader2,
+  Link2,
+  ShieldCheck,
 } from "lucide-react";
 import { api } from "./api";
 import type {
   AppRule,
   AppSettings,
   AppSnapshot,
+  ProcessTriggerRule,
   Profile,
   StartupEntry,
 } from "./types";
 import { DashboardView } from "./components/DashboardView";
 import { RulesView } from "./components/RulesView";
 import { ProfilesView } from "./components/ProfilesView";
+import { CompanionsView } from "./components/CompanionsView";
 import { StartupScannerView } from "./components/StartupScannerView";
 import { ActivityView } from "./components/ActivityView";
 import { SettingsView } from "./components/SettingsView";
@@ -29,6 +33,7 @@ import { RuleModal } from "./components/RuleModal";
 type NavTab =
   | "dashboard"
   | "rules"
+  | "companions"
   | "profiles"
   | "scanner"
   | "activity"
@@ -51,7 +56,7 @@ export default function App() {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3500);
+    }, 4000);
   };
 
   useEffect(() => {
@@ -82,9 +87,8 @@ export default function App() {
     );
   }
 
-  const nextLaunchOrder =
-    snapshot.config.rules.reduce((max, r) => Math.max(max, r.launchOrder), 0) +
-    1;
+  const nextLaunchOrder = snapshot.config.rules.length + 1;
+  const defaultTemplate = snapshot.config.settings.defaultRuleTemplate;
 
   const openNewRuleModal = () => {
     setMigrationHint(null);
@@ -92,11 +96,17 @@ export default function App() {
   };
 
   const openImportFromStartup = (entry: StartupEntry) => {
+    const validProfileId =
+      defaultTemplate.profileId &&
+      snapshot.config.profiles.some((p) => p.id === defaultTemplate.profileId)
+        ? defaultTemplate.profileId
+        : snapshot.config.profiles[0]?.id ?? null;
+
     const prefilled: AppRule = {
       id: "",
       name: entry.name,
       enabled: true,
-      profileId: snapshot.config.profiles[0]?.id ?? null,
+      profileId: validProfileId,
       target: {
         kind: "desktop",
         path: entry.executablePath,
@@ -104,26 +114,33 @@ export default function App() {
         workingDir: null,
         processName: null,
       },
-      scheduleMode: "timeWindow",
+      scheduleMode: defaultTemplate.scheduleMode ?? "timeWindow",
       schedules: [
         {
           id: crypto.randomUUID(),
-          days: [1, 2, 3, 4, 5],
-          startTime: "08:00",
-          endTime: "18:00",
+          days:
+            defaultTemplate.days?.length > 0
+              ? [...defaultTemplate.days]
+              : [1, 2, 3, 4, 5],
+          startTime: defaultTemplate.startTime || "08:00",
+          endTime: defaultTemplate.endTime ?? "18:00",
         },
       ],
       launchOrder: nextLaunchOrder,
-      launchOnBootIfInWindow: true,
-      launchDelaySecs: 0,
-      warnBeforeLaunchSecs:
-        snapshot.config.settings.defaultLaunchWarnSecs ?? 10,
-      windowPlacement: { mode: "none", monitorIndex: null },
-      autoClose: false,
-      closeGracefulFirst: true,
-      forceCloseAfterSecs: 10,
-      warnBeforeCloseMins: 5,
-      onlyLaunchOncePerWindow: true,
+      launchOnBootIfInWindow: defaultTemplate.launchOnBootIfInWindow ?? true,
+      launchDelaySecs: defaultTemplate.launchDelaySecs ?? 0,
+      notifyOnLaunch: defaultTemplate.notifyOnLaunch ?? true,
+      warnBeforeLaunchSecs: defaultTemplate.warnBeforeLaunchSecs ?? 10,
+      windowPlacement: {
+        mode: defaultTemplate.windowPlacementMode ?? "none",
+        monitorIndex: null,
+      },
+      autoClose: defaultTemplate.autoClose ?? false,
+      notifyOnClose: defaultTemplate.notifyOnClose ?? true,
+      closeGracefulFirst: defaultTemplate.closeGracefulFirst ?? true,
+      forceCloseAfterSecs: defaultTemplate.forceCloseAfterSecs ?? 10,
+      warnBeforeCloseMins: defaultTemplate.warnBeforeCloseMins ?? 5,
+      onlyLaunchOncePerWindow: defaultTemplate.onlyLaunchOncePerWindow ?? true,
       notes: `Importado de ${entry.sourceLabel}`,
     };
     setMigrationHint(
@@ -148,8 +165,14 @@ export default function App() {
       badge: snapshot.config.rules.length,
     },
     {
+      id: "companions",
+      label: "Gatilhos por App",
+      icon: Link2,
+      badge: snapshot.config.processTriggers.length,
+    },
+    {
       id: "profiles",
-      label: "Perfis",
+      label: "Perfis & Gamer",
       icon: Layers,
       badge: snapshot.config.profiles.length,
     },
@@ -172,9 +195,19 @@ export default function App() {
               <Clock className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-bold tracking-tight text-zinc-900 dark:text-white truncate">
-                BootFlow
-              </h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-sm font-bold tracking-tight text-zinc-900 dark:text-white truncate">
+                  BootFlow
+                </h1>
+                {snapshot.isAdmin && (
+                  <span
+                    className="text-emerald-500"
+                    title="Executando como Administrador"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-zinc-500 truncate">
                 Startup Inteligente
               </p>
@@ -323,7 +356,7 @@ export default function App() {
             onDeleteRule={async (id) => {
               const snap = await api.deleteRule(id);
               setSnapshot(snap);
-              showToast("Regra removida");
+              showToast("Regra removida e ordem ajustada");
             }}
             onToggleRule={async (id, enabled) => {
               const snap = await api.toggleRule(id, enabled);
@@ -352,6 +385,42 @@ export default function App() {
           />
         )}
 
+        {tab === "companions" && (
+          <CompanionsView
+            snapshot={snapshot}
+            onSaveTrigger={async (trigger: ProcessTriggerRule) => {
+              const snap = await api.saveProcessTrigger(trigger);
+              setSnapshot(snap);
+              showToast(`Gatilho "${trigger.name}" salvo`);
+            }}
+            onDeleteTrigger={async (id) => {
+              const snap = await api.deleteProcessTrigger(id);
+              setSnapshot(snap);
+              showToast("Gatilho removido");
+            }}
+            onToggleTrigger={async (id, enabled) => {
+              const snap = await api.toggleProcessTrigger(id, enabled);
+              setSnapshot(snap);
+            }}
+            onRunCompanion={async (tid, cid) => {
+              try {
+                const msg = await api.runCompanionNow(tid, cid);
+                showToast(msg);
+              } catch (e) {
+                showToast(`Erro: ${String(e)}`);
+              }
+            }}
+            onCloseCompanion={async (tid, cid) => {
+              try {
+                const msg = await api.closeCompanionNow(tid, cid);
+                showToast(msg);
+              } catch (e) {
+                showToast(`Erro: ${String(e)}`);
+              }
+            }}
+          />
+        )}
+
         {tab === "profiles" && (
           <ProfilesView
             snapshot={snapshot}
@@ -371,17 +440,30 @@ export default function App() {
             }}
             onRunProfile={async (id) => {
               const count = await api.runProfileNow(id);
-              showToast(`${count} aplicativo(s) adicionado(s) à fila de abertura`);
+              showToast(
+                `${count} aplicativo(s) adicionado(s) à fila de abertura`
+              );
+            }}
+            onActivateIsolation={async (id) => {
+              const res = await api.activateIsolationProfile(id);
+              showToast(
+                res.closedApps.length > 0
+                  ? `Isolamento ativado: ${res.closedApps.length} app(s) encerrado(s), ${res.keptCount} mantido(s)`
+                  : `Isolamento ativado (${res.keptCount} mantido(s), nenhum externo aberto)`
+              );
             }}
             onCloseProfile={async (id) => {
               const count = await api.closeProfileNow(id);
-              showToast(`Sinal de encerramento enviado para ${count} aplicativo(s)`);
+              showToast(
+                `Sinal de encerramento enviado para ${count} aplicativo(s)`
+              );
             }}
           />
         )}
 
         {tab === "scanner" && (
           <StartupScannerView
+            isAdmin={snapshot.isAdmin}
             onImportEntry={openImportFromStartup}
             refreshSignal={scannerRefresh}
           />
@@ -400,6 +482,7 @@ export default function App() {
         {tab === "settings" && (
           <SettingsView
             settings={snapshot.config.settings}
+            profiles={snapshot.config.profiles}
             onSaveSettings={async (s: AppSettings) => {
               const snap = await api.updateSettings(s);
               setSnapshot(snap);
@@ -433,9 +516,7 @@ export default function App() {
         <RuleModal
           initialRule={modalRule}
           profiles={snapshot.config.profiles}
-          defaultLaunchWarnSecs={
-            snapshot.config.settings.defaultLaunchWarnSecs ?? 10
-          }
+          defaultTemplate={defaultTemplate}
           nextLaunchOrder={nextLaunchOrder}
           onClose={() => {
             setModalRule(undefined);

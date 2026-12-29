@@ -20,8 +20,18 @@ Suporte nativo a `.exe`/`.lnk`, Microsoft Store (`Get-StartApps`), Sites/PWAs co
 
 ![Editor de Regra](docs/screenshots/rule-modal.png)
 
+### Gatilhos por App (Companheiros)
+Detecte automaticamente quando um jogo ou programa principal inicia (ex.: `cs2.exe`) e abra/encerre aplicativos auxiliares com linha de comando e atrasos personalizados:
+
+![Gatilhos por App e Companheiros](docs/screenshots/companions.png)
+
+### Perfis & Modo Isolamento (Gamer)
+Crie perfis de isolamento (com predefinições prontas para jogos e foco) que encerram todos os aplicativos externos não permitidos, listando o que está rodando no PC para marcar/desmarcar:
+
+![Perfis e Modo Isolamento Gamer](docs/screenshots/profiles-gamer.png)
+
 ### Scanner do Startup Nativo do Windows
-Importe os programas que hoje iniciam com o Windows e desative o startup nativo de forma segura e reversível:
+Busque e filtre por status (*Ativos*, *Desativados*, *Requer Admin*, *No BootFlow*) e reinicie como Administrador em 1 clique para gerenciar entradas de sistema (`HKLM`):
 
 ![Startup Nativo do Windows](docs/screenshots/startup-scanner.png)
 
@@ -41,9 +51,13 @@ Popups discretos no canto inferior direito antes de abrir ou fechar um aplicativ
   - **Janela de horário**: define dias da semana + início/fim (inclusive turnos que cruzam a meia-noite). Se ligar o PC no meio da janela, abre automaticamente; fora da janela (ex.: fim de semana ou à noite), não abre. Inclui modelos rápidos de 1 clique.
   - **Horário pontual**: abre apenas no horário exato marcado, sem abrir retroativamente em boots tardios.
   - **Apenas manual**: sob demanda pelo Painel, Perfis ou Bandeja do Sistema.
-- **Fila Sequencial de Abertura (sem travar o PC no boot)**
-  - Defina a **ordem de abertura (`#1`, `#2`, `#3`...)** e o intervalo entre aplicativos.
-  - **Popup flutuante antes de abrir** com contagem regressiva e botões **Abrir agora**, **Adiar +15m** e **Pular hoje**.
+- **Fila Sequencial Estrita & Notificações Individuais**
+  - Numeração contínua (`#1`, `#2`, `#3`...) sem duplicatas ou saltos, com reajuste automático ao reordenar e intervalo configurável entre aplicativos.
+  - Controle separado para ativar ou silenciar a notificação de **abertura** e de **encerramento** regra por regra, além de um **Modelo de Regra Padrão** configurável.
+- **Modo Isolamento (Perfis Gamer / Foco)**
+  - Encerra com segurança todos os aplicativos de desktop abertos que não estejam na lista permitida (protegendo automaticamente processos críticos do Windows, drivers e anti-cheat), com lista ao vivo dos apps em execução e predefinições prontas (*Gamer Competitivo*, *Gamer + Streaming*, *Foco Profundo*).
+- **Gatilhos por Processo (Companheiros)**
+  - Monitora um `.exe` principal (como um jogo) para abrir programas auxiliares com argumentos de linha de comando e delay de abertura, e encerrá-los automaticamente com delay configurável após o principal fechar.
 - **Encerramento Automático Suave**
   - Envia `WM_CLOSE` para fechar as janelas sem perder trabalho (com opção de encerrar processo após *N* segundos).
   - **Popup flutuante antes de encerrar** com contagem regressiva e botões **+15m**, **+30m**, **Manter hoje** e **Fechar agora**.

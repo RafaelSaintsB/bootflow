@@ -1,8 +1,9 @@
 use crate::models::{
-    AppRule, AppTarget, BrowserInfo, BrowserProfile, InstalledStartApp, MonitorInfo,
-    PowerToysInfo, PowerToysWorkspaceItem, StartupEntry, WindowPlacement, WindowPlacementMode,
+    AppRule, AppTarget, BrowserInfo, BrowserProfile, InstalledStartApp, IsolationResult,
+    MonitorInfo, PowerToysInfo, PowerToysWorkspaceItem, ProcessTriggerRule, RunningAppInfo,
+    StartupEntry, WindowPlacement, WindowPlacementMode,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,8 +17,145 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const SELF_RUN_NAME: &str = "BootFlow";
 
-/// Splits a Windows registry command string like `"C:\Program Files\Foo\foo.exe" --arg1`
-/// into `(executable_path, optional_args)`.
+/// Protected Windows system & essential background processes that isolation mode must NEVER close.
+const PROTECTED_PROCESSES: &[&str] = &[
+    "bootflow.exe",
+    "explorer.exe",
+    "dwm.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "smss.exe",
+    "system",
+    "registry",
+    "idle",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "ctfmon.exe",
+    "conhost.exe",
+    "runtimebroker.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "textinputhost.exe",
+    "applicationframehost.exe",
+    "systemsettings.exe",
+    "taskmgr.exe",
+    "securityhealthsystray.exe",
+    "securityhealthservice.exe",
+    "msmpeng.exe",
+    "audiodg.exe",
+    "nvcontainer.exe",
+    "nvdisplay.container.exe",
+    "radeonsoftware.exe",
+    "amdow.exe",
+    "igcctray.exe",
+    "powertoys.exe",
+    "msedgewebview2.exe",
+    "widgetservice.exe",
+    "widgets.exe",
+    "lockapp.exe",
+    "dllhost.exe",
+    "spoolsv.exe",
+    "wudfhost.exe",
+    "wlanext.exe",
+    "vgc.exe",
+    "vgtray.exe",
+    "easyanticheat.exe",
+    "easyanticheat_eos.exe",
+    "beservice.exe",
+];
+
+fn is_protected_system_process(proc_name_lower: &str, exe_path: Option<&Path>) -> bool {
+    if PROTECTED_PROCESSES.contains(&proc_name_lower) {
+        return true;
+    }
+    if let Some(p) = exe_path {
+        let s = p.to_string_lossy().to_lowercase();
+        if s.starts_with("c:\\windows\\system32\\")
+            || s.starts_with("c:\\windows\\syswow64\\")
+            || s.starts_with("c:\\windows\\systemapps\\")
+            || s.starts_with("c:\\windows\\immersivecontrolpanel\\")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// =============================================================================
+// Admin Elevation Detection & Relaunch
+// =============================================================================
+
+#[cfg(windows)]
+pub fn is_running_as_admin() -> bool {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    hklm.open_subkey_with_flags(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+        KEY_WRITE,
+    )
+    .is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn is_running_as_admin() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn restart_as_admin() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Não foi possível localizar o executável atual: {e}"))?;
+    let exe_str = exe.to_string_lossy().to_string();
+
+    let op = to_wide("runas");
+    let file = to_wide(&exe_str);
+    let args = to_wide("--elevated-relaunch");
+
+    let res = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            args.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+
+    if (res as isize) <= 32 {
+        Err("Elevação cancelada ou recusada pelo usuário (UAC)".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn restart_as_admin() -> Result<(), String> {
+    Err("Suportado apenas no Windows".to_string())
+}
+
+// =============================================================================
+// Command-line & Process Matching Helpers
+// =============================================================================
+
 pub fn parse_command_line(cmd: &str) -> (String, Option<String>) {
     let trimmed = cmd.trim();
     if trimmed.is_empty() {
@@ -121,7 +259,7 @@ fn infer_store_process_names(aumid: &str, display_name: &str) -> Vec<String> {
     candidates
 }
 
-fn normalize_exe_name(name: &str) -> String {
+pub fn normalize_exe_name(name: &str) -> String {
     let trimmed = name.trim().to_lowercase();
     if trimmed.ends_with(".exe") {
         trimmed
@@ -132,10 +270,66 @@ fn normalize_exe_name(name: &str) -> String {
     }
 }
 
-fn matching_pids_in_system(sys: &System, rule: &AppRule) -> Vec<Pid> {
+pub fn target_process_names(target: &AppTarget) -> HashSet<String> {
+    let mut names = HashSet::new();
+    match target {
+        AppTarget::Desktop {
+            path, process_name, ..
+        } => {
+            if let Some(pn) = process_name {
+                let norm = normalize_exe_name(pn);
+                if !norm.is_empty() {
+                    names.insert(norm);
+                }
+            }
+            if let Some(fname) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+                let lower = fname.to_lowercase();
+                if lower.ends_with(".exe") {
+                    names.insert(lower);
+                }
+            }
+        }
+        AppTarget::StoreApp {
+            app_user_model_id,
+            display_name,
+            process_name,
+        } => {
+            if let Some(pn) = process_name {
+                let norm = normalize_exe_name(pn);
+                if !norm.is_empty() {
+                    names.insert(norm);
+                }
+            } else {
+                for c in infer_store_process_names(app_user_model_id, display_name) {
+                    names.insert(c);
+                }
+            }
+        }
+        AppTarget::WebUrl {
+            browser_path,
+            process_name,
+            ..
+        } => {
+            if let Some(pn) = process_name {
+                let norm = normalize_exe_name(pn);
+                if !norm.is_empty() {
+                    names.insert(norm);
+                }
+            } else if let Some(bp) = browser_path {
+                if let Some(fname) = Path::new(bp).file_name().and_then(|s| s.to_str()) {
+                    names.insert(fname.to_lowercase());
+                }
+            }
+        }
+        AppTarget::PowerToysWorkspace { .. } => {}
+    }
+    names
+}
+
+fn matching_pids_for_target(sys: &System, target: &AppTarget) -> Vec<Pid> {
     let mut pids = Vec::new();
 
-    match &rule.target {
+    match target {
         AppTarget::Desktop {
             path,
             process_name,
@@ -165,9 +359,11 @@ fn matching_pids_in_system(sys: &System, rule: &AppRule) -> Vec<Pid> {
                     pids.push(*pid);
                     continue;
                 }
-                if let Some(exe) = proc_.exe() {
-                    if exe.to_string_lossy().to_lowercase() == target_path_lower {
-                        pids.push(*pid);
+                if !target_path_lower.is_empty() {
+                    if let Some(exe) = proc_.exe() {
+                        if exe.to_string_lossy().to_lowercase() == target_path_lower {
+                            pids.push(*pid);
+                        }
                     }
                 }
             }
@@ -244,24 +440,271 @@ fn matching_pids_in_system(sys: &System, rule: &AppRule) -> Vec<Pid> {
                 }
             }
         }
-        AppTarget::PowerToysWorkspace { .. } => {
-            // Workspaces launch multiple apps managed by PowerToys itself.
-        }
+        AppTarget::PowerToysWorkspace { .. } => {}
     }
 
     pids
 }
 
-pub fn check_running_rules(rules: &[AppRule]) -> std::collections::HashMap<String, bool> {
+fn is_trigger_running_in_system(sys: &System, trigger: &ProcessTriggerRule) -> bool {
+    let norm = normalize_exe_name(&trigger.trigger_process_name);
+    let path_lower = trigger
+        .trigger_executable_path
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    for (_, proc_) in sys.processes() {
+        let pname = proc_.name().to_string_lossy().to_lowercase();
+        if !norm.is_empty() && pname == norm {
+            return true;
+        }
+        if let Some(ref p) = path_lower {
+            if let Some(exe) = proc_.exe() {
+                if exe.to_string_lossy().to_lowercase() == *p {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn check_all_running_states(
+    rules: &[AppRule],
+    triggers: &[ProcessTriggerRule],
+) -> (
+    HashMap<String, bool>,
+    HashMap<String, bool>,
+    HashMap<String, bool>,
+) {
     let mut sys = System::new();
     sys.refresh_processes(ProcessesToUpdate::All, true);
-    let mut map = std::collections::HashMap::new();
+
+    let mut rule_map = HashMap::new();
     for rule in rules {
-        let running = !matching_pids_in_system(&sys, rule).is_empty();
-        map.insert(rule.id.clone(), running);
+        let running = !matching_pids_for_target(&sys, &rule.target).is_empty();
+        rule_map.insert(rule.id.clone(), running);
+    }
+
+    let mut trigger_map = HashMap::new();
+    let mut companion_map = HashMap::new();
+    for trig in triggers {
+        trigger_map.insert(trig.id.clone(), is_trigger_running_in_system(&sys, trig));
+        for comp in &trig.companions {
+            let running = !matching_pids_for_target(&sys, &comp.target).is_empty();
+            companion_map.insert(comp.id.clone(), running);
+        }
+    }
+
+    (rule_map, trigger_map, companion_map)
+}
+
+// =============================================================================
+// Visible User Apps Scanner & Safe Gamer Isolation Closer
+// =============================================================================
+
+#[cfg(windows)]
+fn visible_window_titles_by_pid() -> HashMap<u32, String> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, GW_OWNER,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let map = &mut *(lparam as *mut HashMap<u32, String>);
+        if IsWindowVisible(hwnd) == 0 || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len > 0 {
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let read = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if read > 0 {
+                let title = String::from_utf16_lossy(&buf[..read as usize]).trim().to_string();
+                if !title.is_empty() {
+                    map.entry(pid).or_insert(title);
+                }
+            }
+        }
+        1
+    }
+
+    let mut map: HashMap<u32, String> = HashMap::new();
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut map as *mut HashMap<u32, String> as LPARAM);
     }
     map
 }
+
+#[cfg(not(windows))]
+fn visible_window_titles_by_pid() -> HashMap<u32, String> {
+    HashMap::new()
+}
+
+pub fn list_running_user_apps() -> Vec<RunningAppInfo> {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let visible_pids = visible_window_titles_by_pid();
+
+    let mut grouped: HashMap<String, RunningAppInfo> = HashMap::new();
+
+    for (pid, proc_) in sys.processes() {
+        let raw_name = proc_.name().to_string_lossy().to_string();
+        let lower = raw_name.to_lowercase();
+        if !lower.ends_with(".exe") {
+            continue;
+        }
+        if is_protected_system_process(&lower, proc_.exe()) {
+            continue;
+        }
+        let pid_u32 = pid.as_u32();
+        let title = visible_pids.get(&pid_u32).cloned();
+        let has_vis = title.is_some();
+
+        // Keep processes that either have a visible window or live in user/Program Files dirs
+        let exe_str = proc_.exe().map(|p| p.to_string_lossy().to_string());
+        let is_user_space = exe_str.as_deref().map_or(false, |s| {
+            let l = s.to_lowercase();
+            l.contains("\\program files")
+                || l.contains("\\users\\")
+                || l.contains("\\games")
+                || l.contains("\\steam")
+        });
+
+        if !has_vis && !is_user_space {
+            continue;
+        }
+
+        let entry = grouped.entry(lower).or_insert_with(|| RunningAppInfo {
+            process_name: raw_name,
+            window_title: title.clone(),
+            executable_path: exe_str,
+            pid_count: 0,
+            has_visible_window: has_vis,
+        });
+        entry.pid_count += 1;
+        if has_vis {
+            entry.has_visible_window = true;
+            if entry.window_title.is_none() {
+                entry.window_title = title;
+            }
+        }
+    }
+
+    let mut list: Vec<RunningAppInfo> = grouped.into_values().collect();
+    list.sort_by(|a, b| {
+        b.has_visible_window
+            .cmp(&a.has_visible_window)
+            .then_with(|| a.process_name.to_lowercase().cmp(&b.process_name.to_lowercase()))
+    });
+    list
+}
+
+/// Safely closes all currently visible user desktop applications NOT in `allowed_processes`.
+pub async fn close_non_allowed_user_apps(
+    allowed_processes: HashSet<String>,
+    queued_to_launch: usize,
+) -> IsolationResult {
+    let allowed_lower: HashSet<String> = allowed_processes
+        .into_iter()
+        .map(|s| normalize_exe_name(&s))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let (target_pids, closed_names, kept_count) = tokio::task::spawn_blocking(move || {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let visible_pids = visible_window_titles_by_pid();
+
+        // Determine which lowercase process names currently have at least one visible window
+        let mut visible_proc_names: HashSet<String> = HashSet::new();
+        for (pid, proc_) in sys.processes() {
+            if visible_pids.contains_key(&pid.as_u32()) {
+                visible_proc_names.insert(proc_.name().to_string_lossy().to_lowercase());
+            }
+        }
+
+        let mut pids_to_close: HashSet<u32> = HashSet::new();
+        let mut names_to_close: HashSet<String> = HashSet::new();
+        let mut kept_names: HashSet<String> = HashSet::new();
+
+        for (pid, proc_) in sys.processes() {
+            let raw = proc_.name().to_string_lossy().to_string();
+            let lower = raw.to_lowercase();
+            if !visible_proc_names.contains(&lower) {
+                continue;
+            }
+            if is_protected_system_process(&lower, proc_.exe()) {
+                continue;
+            }
+            if allowed_lower.contains(&lower) {
+                kept_names.insert(lower);
+                continue;
+            }
+            pids_to_close.insert(pid.as_u32());
+            names_to_close.insert(raw);
+        }
+
+        let mut closed_vec: Vec<String> = names_to_close.into_iter().collect();
+        closed_vec.sort();
+        (pids_to_close, closed_vec, kept_names.len())
+    })
+    .await
+    .unwrap_or_default();
+
+    if !target_pids.is_empty() {
+        let pid_set = target_pids.clone();
+        let _ = tokio::task::spawn_blocking(move || send_wm_close_to_pids(&pid_set)).await;
+
+        // Give apps up to 4 seconds to close gracefully
+        for _ in 0..8 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let check_pids = target_pids.clone();
+            let still_alive = tokio::task::spawn_blocking(move || {
+                let mut sys = System::new();
+                sys.refresh_processes(ProcessesToUpdate::All, true);
+                check_pids
+                    .iter()
+                    .any(|p| sys.process(Pid::from_u32(*p)).is_some())
+            })
+            .await
+            .unwrap_or(false);
+            if !still_alive {
+                break;
+            }
+        }
+
+        // Force-close remaining stubborn processes from the matched non-allowed set
+        let kill_pids = target_pids.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut sys = System::new();
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+            for p in kill_pids {
+                if let Some(proc_) = sys.process(Pid::from_u32(p)) {
+                    let _ = proc_.kill();
+                }
+            }
+        })
+        .await;
+    }
+
+    IsolationResult {
+        closed_apps: closed_names,
+        kept_count,
+        queued_to_launch,
+    }
+}
+
+// =============================================================================
+// Launching & Closing Targets
+// =============================================================================
 
 #[cfg(windows)]
 fn shell_open(target: &str, args: Option<&str>, working_dir: Option<&str>) -> Result<(), String> {
@@ -305,8 +748,8 @@ fn shell_open(_target: &str, _args: Option<&str>, _working_dir: Option<&str>) ->
     Err("Suportado apenas no Windows".to_string())
 }
 
-pub fn launch_rule(rule: &AppRule) -> Result<String, String> {
-    match &rule.target {
+pub fn launch_target(target: &AppTarget) -> Result<String, String> {
+    match target {
         AppTarget::Desktop {
             path,
             args,
@@ -358,11 +801,11 @@ pub fn launch_rule(rule: &AppRule) -> Result<String, String> {
             if aumid.is_empty() {
                 return Err("AppID da Microsoft Store está vazio".to_string());
             }
-            let target = format!("shell:AppsFolder\\{aumid}");
+            let target_str = format!("shell:AppsFolder\\{aumid}");
             #[cfg(windows)]
             {
                 Command::new("explorer.exe")
-                    .arg(&target)
+                    .arg(&target_str)
                     .spawn()
                     .map_err(|e| format!("Erro ao abrir app da Store '{display_name}': {e}"))?;
                 Ok(format!("App da Store iniciado: {display_name}"))
@@ -435,6 +878,110 @@ pub fn launch_rule(rule: &AppRule) -> Result<String, String> {
     }
 }
 
+pub fn launch_rule(rule: &AppRule) -> Result<String, String> {
+    launch_target(&rule.target)
+}
+
+#[cfg(windows)]
+fn send_wm_close_to_pids(target_pids: &HashSet<u32>) -> usize {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+
+    struct Ctx<'a> {
+        pids: &'a HashSet<u32>,
+        sent: usize,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 && ctx.pids.contains(&pid) && IsWindowVisible(hwnd) != 0 {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            ctx.sent += 1;
+        }
+        1
+    }
+
+    let mut ctx = Ctx {
+        pids: target_pids,
+        sent: 0,
+    };
+    unsafe {
+        EnumWindows(Some(enum_proc), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.sent
+}
+
+#[cfg(not(windows))]
+fn send_wm_close_to_pids(_target_pids: &HashSet<u32>) -> usize {
+    0
+}
+
+pub async fn close_target(
+    target: &AppTarget,
+    close_graceful_first: bool,
+    force_close_after_secs: Option<u32>,
+) -> Result<String, String> {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let pids = matching_pids_for_target(&sys, target);
+
+    if pids.is_empty() {
+        return Ok("Processo já não estava em execução".to_string());
+    }
+
+    let pid_set: HashSet<u32> = pids.iter().map(|p| p.as_u32()).collect();
+    let mut graceful_sent = 0;
+
+    if close_graceful_first {
+        graceful_sent = send_wm_close_to_pids(&pid_set);
+        let wait_secs = force_close_after_secs.unwrap_or(5).min(60);
+        if wait_secs > 0 {
+            for _ in 0..(wait_secs * 2) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                sys.refresh_processes(ProcessesToUpdate::All, true);
+                if matching_pids_for_target(&sys, target).is_empty() {
+                    return Ok(format!(
+                        "Encerrado suavemente ({graceful_sent} janela(s) fechada(s))"
+                    ));
+                }
+            }
+        }
+    }
+
+    if !close_graceful_first || force_close_after_secs.is_some() {
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let remaining = matching_pids_for_target(&sys, target);
+        let mut killed = 0;
+        for pid in remaining {
+            if let Some(proc_) = sys.process(pid) {
+                if proc_.kill() {
+                    killed += 1;
+                }
+            }
+        }
+        if killed > 0 {
+            return Ok(format!("Encerrado ({killed} processo(s) finalizado(s))"));
+        }
+    }
+
+    Ok(format!(
+        "Sinal de fechamento enviado ({graceful_sent} janela(s))"
+    ))
+}
+
+pub async fn close_rule(rule: &AppRule) -> Result<String, String> {
+    close_target(
+        &rule.target,
+        rule.close_graceful_first,
+        rule.force_close_after_secs,
+    )
+    .await
+}
+
 // =============================================================================
 // Win32 Multi-Monitor & Window Positioning
 // =============================================================================
@@ -468,11 +1015,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             let idx = list.len() as u32;
             list.push(MonitorInfo {
                 index: idx,
-                name: if is_primary {
-                    format!("Monitor {} (Principal · {}×{})", idx + 1, width, height)
-                } else {
-                    format!("Monitor {} ({}×{})", idx + 1, width, height)
-                },
+                name: String::new(),
                 width,
                 height,
                 work_left,
@@ -494,7 +1037,6 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             &mut monitors as *mut Vec<MonitorInfo> as LPARAM,
         );
     }
-    // Sort so primary is first, then re-index cleanly
     monitors.sort_by(|a, b| b.is_primary.cmp(&a.is_primary).then(a.work_left.cmp(&b.work_left)));
     for (i, m) in monitors.iter_mut().enumerate() {
         m.index = i as u32;
@@ -591,9 +1133,12 @@ fn apply_placement_to_pids(target_pids: &HashSet<u32>, placement: &WindowPlaceme
             placement.width.unwrap_or(1024).max(320),
             placement.height.unwrap_or(720).max(240),
         ),
-        WindowPlacementMode::Maximized | WindowPlacementMode::Minimized => {
-            (m.work_left + 40, m.work_top + 40, m.work_width - 80, m.work_height - 80)
-        }
+        WindowPlacementMode::Maximized | WindowPlacementMode::Minimized => (
+            m.work_left + 40,
+            m.work_top + 40,
+            m.work_width - 80,
+            m.work_height - 80,
+        ),
         WindowPlacementMode::None => return 0,
     };
 
@@ -671,8 +1216,6 @@ fn apply_placement_to_pids(_target_pids: &HashSet<u32>, _placement: &WindowPlace
     0
 }
 
-/// Waits up to 15 seconds for the launched rule's main visible window to appear,
-/// then applies the configured Win32 window placement.
 pub async fn apply_window_placement_after_launch(rule: AppRule) {
     let Some(placement) = rule.window_placement.clone() else {
         return;
@@ -697,7 +1240,7 @@ pub async fn apply_window_placement_after_launch(rule: AppRule) {
         let moved = tokio::task::spawn_blocking(move || {
             let mut sys = System::new();
             sys.refresh_processes(ProcessesToUpdate::All, true);
-            let pids = matching_pids_in_system(&sys, &rule_clone);
+            let pids = matching_pids_for_target(&sys, &rule_clone.target);
             if pids.is_empty() {
                 return 0;
             }
@@ -803,97 +1346,6 @@ pub fn open_powertoys_workspaces_editor() -> Result<(), String> {
 }
 
 // =============================================================================
-// Graceful + Optional Force Close
-// =============================================================================
-
-#[cfg(windows)]
-fn send_wm_close_to_pids(target_pids: &HashSet<u32>) -> usize {
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
-    };
-
-    struct Ctx<'a> {
-        pids: &'a HashSet<u32>,
-        sent: usize,
-    }
-
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam as *mut Ctx);
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid != 0 && ctx.pids.contains(&pid) && IsWindowVisible(hwnd) != 0 {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            ctx.sent += 1;
-        }
-        1
-    }
-
-    let mut ctx = Ctx {
-        pids: target_pids,
-        sent: 0,
-    };
-    unsafe {
-        EnumWindows(Some(enum_proc), &mut ctx as *mut Ctx as LPARAM);
-    }
-    ctx.sent
-}
-
-#[cfg(not(windows))]
-fn send_wm_close_to_pids(_target_pids: &HashSet<u32>) -> usize {
-    0
-}
-
-pub async fn close_rule(rule: &AppRule) -> Result<String, String> {
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    let pids = matching_pids_in_system(&sys, rule);
-
-    if pids.is_empty() {
-        return Ok("Processo já não estava em execução".to_string());
-    }
-
-    let pid_set: HashSet<u32> = pids.iter().map(|p| p.as_u32()).collect();
-    let mut graceful_sent = 0;
-
-    if rule.close_graceful_first {
-        graceful_sent = send_wm_close_to_pids(&pid_set);
-        let wait_secs = rule.force_close_after_secs.unwrap_or(5).min(60);
-        if wait_secs > 0 {
-            for _ in 0..(wait_secs * 2) {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                sys.refresh_processes(ProcessesToUpdate::All, true);
-                if matching_pids_in_system(&sys, rule).is_empty() {
-                    return Ok(format!(
-                        "Encerrado suavemente ({graceful_sent} janela(s) fechada(s))"
-                    ));
-                }
-            }
-        }
-    }
-
-    if !rule.close_graceful_first || rule.force_close_after_secs.is_some() {
-        sys.refresh_processes(ProcessesToUpdate::All, true);
-        let remaining = matching_pids_in_system(&sys, rule);
-        let mut killed = 0;
-        for pid in remaining {
-            if let Some(proc_) = sys.process(pid) {
-                if proc_.kill() {
-                    killed += 1;
-                }
-            }
-        }
-        if killed > 0 {
-            return Ok(format!("Encerrado ({killed} processo(s) finalizado(s))"));
-        }
-    }
-
-    Ok(format!(
-        "Sinal de fechamento enviado ({graceful_sent} janela(s))"
-    ))
-}
-
-// =============================================================================
 // Self Auto-Start (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
 // =============================================================================
 
@@ -929,7 +1381,7 @@ pub fn set_self_autostart(_enabled: bool, _start_minimized: bool) -> Result<(), 
 }
 
 // =============================================================================
-// Windows Startup Scanner & Toggle
+// Windows Startup Scanner & Elevated Toggle
 // =============================================================================
 
 #[cfg(windows)]
@@ -979,8 +1431,8 @@ fn set_startup_approved_state(
     Ok(())
 }
 
-fn disabled_shortcuts_dir() -> Result<PathBuf, String> {
-    let dir = crate::storage::data_dir()?.join("disabled-startup-shortcuts");
+fn disabled_shortcuts_dir(subdir: &str) -> Result<PathBuf, String> {
+    let dir = crate::storage::data_dir()?.join(subdir);
     if !dir.exists() {
         fs::create_dir_all(&dir)
             .map_err(|e| format!("Falha ao criar pasta de backup de atalhos: {e}"))?;
@@ -1011,6 +1463,7 @@ fn common_startup_folder() -> PathBuf {
 
 pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
     let mut entries = Vec::new();
+    let admin = is_running_as_admin();
 
     let imported_paths: HashSet<String> = existing_rules
         .iter()
@@ -1053,6 +1506,7 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
                     source_label: "Registro (Usuário)".to_string(),
                     enabled,
                     can_toggle: true,
+                    requires_admin: false,
                     already_imported,
                 });
             }
@@ -1082,7 +1536,8 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
                     source: "hklm_run".to_string(),
                     source_label: "Registro (Sistema)".to_string(),
                     enabled,
-                    can_toggle: false,
+                    can_toggle: admin,
+                    requires_admin: true,
                     already_imported,
                 });
             }
@@ -1114,6 +1569,7 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
                         source_label: "Pasta Inicializar (Usuário)".to_string(),
                         enabled: true,
                         can_toggle: true,
+                        requires_admin: false,
                         already_imported,
                     });
                 }
@@ -1121,7 +1577,7 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
         }
     }
 
-    if let Ok(backup_dir) = disabled_shortcuts_dir() {
+    if let Ok(backup_dir) = disabled_shortcuts_dir("disabled-startup-shortcuts") {
         if let Ok(read_dir) = fs::read_dir(&backup_dir) {
             for entry in read_dir.flatten() {
                 let path = entry.path();
@@ -1143,6 +1599,7 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
                         source_label: "Pasta Inicializar (Desativado)".to_string(),
                         enabled: false,
                         can_toggle: true,
+                        requires_admin: false,
                         already_imported,
                     });
                 }
@@ -1172,11 +1629,42 @@ pub fn scan_windows_startup(existing_rules: &[AppRule]) -> Vec<StartupEntry> {
                     executable_path: path_str,
                     args: None,
                     source: "common_startup_folder".to_string(),
-                    source_label: "Pasta Inicializar (Todos os usuários)".to_string(),
+                    source_label: "Pasta Inicializar (Sistema)".to_string(),
                     enabled: true,
-                    can_toggle: false,
+                    can_toggle: admin,
+                    requires_admin: true,
                     already_imported,
                 });
+            }
+        }
+    }
+
+    if let Ok(backup_dir) = disabled_shortcuts_dir("disabled-common-startup-shortcuts") {
+        if let Ok(read_dir) = fs::read_dir(&backup_dir) {
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    let path_str = path.to_string_lossy().to_string();
+                    let name = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| fname.clone());
+                    let already_imported = imported_paths.contains(&path_str.to_lowercase());
+                    entries.push(StartupEntry {
+                        id: format!("common_startup_folder::{fname}"),
+                        name,
+                        command: path_str.clone(),
+                        executable_path: path_str,
+                        args: None,
+                        source: "common_startup_folder".to_string(),
+                        source_label: "Pasta Inicializar (Sistema · Desativado)".to_string(),
+                        enabled: false,
+                        can_toggle: admin,
+                        requires_admin: true,
+                        already_imported,
+                    });
+                }
             }
         }
     }
@@ -1207,10 +1695,32 @@ pub fn toggle_windows_startup_entry(entry_id: &str, enabled: bool) -> Result<(),
                 Err("Suportado apenas no Windows".to_string())
             }
         }
+        "hklm_run" => {
+            if !is_running_as_admin() {
+                return Err(
+                    "Esta entrada pertence ao sistema (HKLM). Clique em 'Reiniciar como Administrador' para ativar/desativar."
+                        .to_string(),
+                );
+            }
+            #[cfg(windows)]
+            {
+                use winreg::enums::HKEY_LOCAL_MACHINE;
+                set_startup_approved_state(
+                    HKEY_LOCAL_MACHINE,
+                    "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run",
+                    key_name,
+                    enabled,
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                Err("Suportado apenas no Windows".to_string())
+            }
+        }
         "user_startup_folder" => {
             let folder = user_startup_folder()
                 .ok_or_else(|| "Pasta Inicializar do usuário não encontrada".to_string())?;
-            let backup = disabled_shortcuts_dir()?;
+            let backup = disabled_shortcuts_dir("disabled-startup-shortcuts")?;
             let active_path = folder.join(key_name);
             let backup_path = backup.join(key_name);
 
@@ -1225,10 +1735,32 @@ pub fn toggle_windows_startup_entry(entry_id: &str, enabled: bool) -> Result<(),
             }
             Ok(())
         }
-        _ => Err(
-            "Esta entrada pertence ao sistema (HKLM/Todos os usuários) e requer privilégios de Administrador ou alteração pelo Gerenciador de Tarefas."
-                .to_string(),
-        ),
+        "common_startup_folder" => {
+            if !is_running_as_admin() {
+                return Err(
+                    "Esta entrada pertence a todos os usuários. Clique em 'Reiniciar como Administrador' para ativar/desativar."
+                        .to_string(),
+                );
+            }
+            let folder = common_startup_folder();
+            let backup = disabled_shortcuts_dir("disabled-common-startup-shortcuts")?;
+            let active_path = folder.join(key_name);
+            let backup_path = backup.join(key_name);
+
+            if enabled {
+                if backup_path.exists() {
+                    fs::copy(&backup_path, &active_path)
+                        .and_then(|_| fs::remove_file(&backup_path))
+                        .map_err(|e| format!("Falha ao restaurar atalho do sistema: {e}"))?;
+                }
+            } else if active_path.exists() {
+                fs::copy(&active_path, &backup_path)
+                    .and_then(|_| fs::remove_file(&active_path))
+                    .map_err(|e| format!("Falha ao mover atalho do sistema: {e}"))?;
+            }
+            Ok(())
+        }
+        _ => Err("Origem de startup desconhecida".to_string()),
     }
 }
 

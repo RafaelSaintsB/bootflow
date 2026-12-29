@@ -5,6 +5,8 @@ export interface Profile {
   description?: string | null;
   enabled: boolean;
   pauseInHolidayMode: boolean;
+  isIsolationMode: boolean;
+  allowedProcesses: string[];
 }
 
 export type ScheduleMode =
@@ -84,14 +86,80 @@ export interface AppRule {
   launchOrder: number;
   launchOnBootIfInWindow: boolean;
   launchDelaySecs: number;
+  notifyOnLaunch: boolean;
   warnBeforeLaunchSecs: number;
   windowPlacement?: WindowPlacement | null;
   autoClose: boolean;
+  notifyOnClose: boolean;
   closeGracefulFirst: boolean;
   forceCloseAfterSecs?: number | null;
   warnBeforeCloseMins: number;
   onlyLaunchOncePerWindow: boolean;
   notes?: string | null;
+}
+
+export interface DefaultRuleTemplate {
+  profileId?: string | null;
+  scheduleMode: ScheduleMode;
+  days: number[];
+  startTime: string;
+  endTime?: string | null;
+  launchOnBootIfInWindow: boolean;
+  onlyLaunchOncePerWindow: boolean;
+  launchDelaySecs: number;
+  notifyOnLaunch: boolean;
+  warnBeforeLaunchSecs: number;
+  autoClose: boolean;
+  notifyOnClose: boolean;
+  warnBeforeCloseMins: number;
+  closeGracefulFirst: boolean;
+  forceCloseAfterSecs?: number | null;
+  windowPlacementMode: WindowPlacementMode;
+}
+
+export interface CompanionApp {
+  id: string;
+  name: string;
+  enabled: boolean;
+  target: AppTarget;
+  autoLaunch: boolean;
+  launchDelaySecs: number;
+  autoCloseOnExit: boolean;
+  closeDelaySecs: number;
+  closeGracefulFirst: boolean;
+  forceCloseAfterSecs?: number | null;
+}
+
+export interface ProcessTriggerRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  profileId?: string | null;
+  triggerProcessName: string;
+  triggerExecutablePath?: string | null;
+  companions: CompanionApp[];
+  notes?: string | null;
+}
+
+export interface ProcessTriggerStatus {
+  triggerId: string;
+  triggerIsRunning: boolean;
+  runningCompanions: number;
+  pendingLabel?: string | null;
+}
+
+export interface RunningAppInfo {
+  processName: string;
+  windowTitle?: string | null;
+  executablePath?: string | null;
+  pidCount: number;
+  hasVisibleWindow: boolean;
+}
+
+export interface IsolationResult {
+  closedApps: string[];
+  keptCount: number;
+  queuedToLaunch: number;
 }
 
 export interface AppSettings {
@@ -107,12 +175,14 @@ export interface AppSettings {
   defaultLaunchWarnSecs: number;
   defaultSnoozeMins: number;
   theme: "dark" | "light" | string;
+  defaultRuleTemplate: DefaultRuleTemplate;
 }
 
 export interface AppConfig {
   version: number;
   profiles: Profile[];
   rules: AppRule[];
+  processTriggers: ProcessTriggerRule[];
   settings: AppSettings;
 }
 
@@ -167,6 +237,7 @@ export interface StartupEntry {
   sourceLabel: string;
   enabled: boolean;
   canToggle: boolean;
+  requiresAdmin: boolean;
   alreadyImported: boolean;
 }
 
@@ -216,9 +287,11 @@ export interface PowerToysInfo {
 export interface AppSnapshot {
   config: AppConfig;
   statuses: RuleRuntimeStatus[];
+  processTriggerStatuses: ProcessTriggerStatus[];
   pendingWarnings: PendingCloseWarning[];
   pendingLaunches: PendingLaunchNotification[];
   logs: ActivityLogEntry[];
+  isAdmin: boolean;
   nowIso: string;
 }
 

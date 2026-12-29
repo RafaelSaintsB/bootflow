@@ -1,8 +1,34 @@
-use crate::models::{ActivityLogEntry, AppConfig};
+use crate::models::{ActivityLogEntry, AppConfig, AppRule};
 use std::fs;
 use std::path::PathBuf;
 
 const MAX_LOG_ENTRIES: usize = 300;
+
+/// Guarantees strict continuous 1-based sequential ordering (1, 2, 3...) without gaps or duplicates.
+pub fn normalize_launch_orders(rules: &mut Vec<AppRule>) {
+    rules.sort_by(|a, b| {
+        a.launch_order
+            .cmp(&b.launch_order)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    for (idx, rule) in rules.iter_mut().enumerate() {
+        rule.launch_order = (idx + 1) as i32;
+    }
+}
+
+/// Moves a rule to `desired_order` (1-based) and re-numbers all rules continuously (1..=N).
+pub fn reorder_rule_strict(rules: &mut Vec<AppRule>, rule_id: &str, desired_order: i32) {
+    normalize_launch_orders(rules);
+    let Some(cur_pos) = rules.iter().position(|r| r.id == rule_id) else {
+        return;
+    };
+    let rule = rules.remove(cur_pos);
+    let target_idx = ((desired_order.max(1) - 1) as usize).min(rules.len());
+    rules.insert(target_idx, rule);
+    for (idx, r) in rules.iter_mut().enumerate() {
+        r.launch_order = (idx + 1) as i32;
+    }
+}
 
 pub fn data_dir() -> Result<PathBuf, String> {
     let base = dirs::config_dir()
@@ -35,8 +61,8 @@ pub fn load_config() -> AppConfig {
         Ok(content) => {
             let mut cfg: AppConfig =
                 serde_json::from_str(&content).unwrap_or_else(|_| AppConfig::default());
+            let mut dirty = false;
             if cfg.version < 2 {
-                // v1 -> v2 migration: mark Trabalho profile to pause in Holiday Mode by default
                 for p in &mut cfg.profiles {
                     if p.id == "profile-trabalho"
                         || p.name.to_lowercase().contains("trabalho")
@@ -46,6 +72,14 @@ pub fn load_config() -> AppConfig {
                     }
                 }
                 cfg.version = 2;
+                dirty = true;
+            }
+            if cfg.version < 3 {
+                normalize_launch_orders(&mut cfg.rules);
+                cfg.version = 3;
+                dirty = true;
+            }
+            if dirty {
                 let _ = save_config(&cfg);
             }
             cfg
@@ -90,4 +124,61 @@ pub fn save_logs(logs: &[ActivityLogEntry]) -> Result<(), String> {
     fs::write(&tmp, json).map_err(|e| format!("Erro ao salvar log temporário: {e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("Erro ao atualizar activity.json: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AppTarget, ScheduleMode};
+
+    fn dummy_rule(id: &str, name: &str, order: i32) -> AppRule {
+        AppRule {
+            id: id.to_string(),
+            name: name.to_string(),
+            enabled: true,
+            profile_id: None,
+            target: AppTarget::Desktop {
+                path: "C:\\a.exe".into(),
+                args: None,
+                working_dir: None,
+                process_name: None,
+            },
+            schedule_mode: ScheduleMode::ManualOnly,
+            schedules: vec![],
+            launch_order: order,
+            launch_on_boot_if_in_window: true,
+            launch_delay_secs: 0,
+            notify_on_launch: true,
+            warn_before_launch_secs: 0,
+            window_placement: None,
+            auto_close: false,
+            notify_on_close: true,
+            close_graceful_first: true,
+            force_close_after_secs: None,
+            warn_before_close_mins: 5,
+            only_launch_once_per_window: true,
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn strict_ordering_removes_gaps_and_duplicates_and_shifts_adjacent() {
+        let mut rules = vec![
+            dummy_rule("a", "Alpha", 10),
+            dummy_rule("b", "Beta", 10),
+            dummy_rule("c", "Gamma", 99),
+        ];
+        normalize_launch_orders(&mut rules);
+        assert_eq!(
+            rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
+            vec![("a", 1), ("b", 2), ("c", 3)]
+        );
+
+        // Move "c" to position 1 -> shifts "a" to 2 and "b" to 3
+        reorder_rule_strict(&mut rules, "c", 1);
+        assert_eq!(
+            rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
+            vec![("c", 1), ("a", 2), ("b", 3)]
+        );
+    }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "bootflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Gerenciador inteligente de inicialização e rotinas de aplicativos para Windows"
 authors = ["Rafael"]
 edition = "2021"

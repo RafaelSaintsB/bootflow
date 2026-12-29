@@ -13,18 +13,20 @@ pub struct Profile {
     /// When true, this profile is paused when Holiday Mode is active.
     #[serde(default)]
     pub pause_in_holiday_mode: bool,
+    /// When true, activating this profile closes other running user desktop apps not in `allowed_processes`.
+    #[serde(default)]
+    pub is_isolation_mode: bool,
+    /// Whitelisted process names (e.g. "discord.exe", "steam.exe") kept alive during isolation activation.
+    #[serde(default)]
+    pub allowed_processes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleMode {
-    /// Active inside start..end windows; launches at boot if inside window and can auto-close at end.
     TimeWindow,
-    /// Launches every time Windows/BootFlow starts (optionally restricted to selected weekdays).
     AlwaysOnStartup,
-    /// Launches only when the clock crosses the exact start time (never retroactively on late boot).
     ExactTime,
-    /// Never launches automatically; only started/closed manually or via Profile batch actions.
     ManualOnly,
 }
 
@@ -141,20 +143,26 @@ pub struct AppRule {
     pub schedule_mode: ScheduleMode,
     #[serde(default)]
     pub schedules: Vec<ScheduleWindow>,
-    /// Lower number launches earlier when multiple apps start together.
+    /// Continuous 1-based sequential launch order (1, 2, 3...).
     #[serde(default = "default_launch_order")]
     pub launch_order: i32,
     #[serde(default = "default_true")]
     pub launch_on_boot_if_in_window: bool,
     #[serde(default)]
     pub launch_delay_secs: u32,
-    /// Countdown notification before launching (0 = launch immediately without warning).
+    /// Whether to show the floating pre-launch notification popup for this rule.
+    #[serde(default = "default_true")]
+    pub notify_on_launch: bool,
+    /// Countdown seconds before launching when `notify_on_launch` is true.
     #[serde(default = "default_launch_warn_secs")]
     pub warn_before_launch_secs: u32,
     #[serde(default)]
     pub window_placement: Option<WindowPlacement>,
     #[serde(default)]
     pub auto_close: bool,
+    /// Whether to show the floating pre-close warning popup for this rule.
+    #[serde(default = "default_true")]
+    pub notify_on_close: bool,
     #[serde(default = "default_true")]
     pub close_graceful_first: bool,
     #[serde(default)]
@@ -169,6 +177,136 @@ pub struct AppRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DefaultRuleTemplate {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub schedule_mode: ScheduleMode,
+    #[serde(default = "default_weekdays")]
+    pub days: Vec<u8>,
+    #[serde(default = "default_start_time")]
+    pub start_time: String,
+    #[serde(default)]
+    pub end_time: Option<String>,
+    #[serde(default = "default_true")]
+    pub launch_on_boot_if_in_window: bool,
+    #[serde(default = "default_true")]
+    pub only_launch_once_per_window: bool,
+    #[serde(default)]
+    pub launch_delay_secs: u32,
+    #[serde(default = "default_true")]
+    pub notify_on_launch: bool,
+    #[serde(default = "default_launch_warn_secs")]
+    pub warn_before_launch_secs: u32,
+    #[serde(default)]
+    pub auto_close: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_close: bool,
+    #[serde(default = "default_warn_mins")]
+    pub warn_before_close_mins: u32,
+    #[serde(default = "default_true")]
+    pub close_graceful_first: bool,
+    #[serde(default = "default_force_secs")]
+    pub force_close_after_secs: Option<u32>,
+    #[serde(default)]
+    pub window_placement_mode: WindowPlacementMode,
+}
+
+impl Default for DefaultRuleTemplate {
+    fn default() -> Self {
+        Self {
+            profile_id: Some("profile-trabalho".to_string()),
+            schedule_mode: ScheduleMode::TimeWindow,
+            days: default_weekdays(),
+            start_time: default_start_time(),
+            end_time: Some("18:00".to_string()),
+            launch_on_boot_if_in_window: true,
+            only_launch_once_per_window: true,
+            launch_delay_secs: 0,
+            notify_on_launch: true,
+            warn_before_launch_secs: default_launch_warn_secs(),
+            auto_close: false,
+            notify_on_close: true,
+            warn_before_close_mins: default_warn_mins(),
+            close_graceful_first: true,
+            force_close_after_secs: default_force_secs(),
+            window_placement_mode: WindowPlacementMode::None,
+        }
+    }
+}
+
+/// A companion/auxiliary program automatically started/stopped when a trigger process runs/exits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionApp {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub target: AppTarget,
+    #[serde(default = "default_true")]
+    pub auto_launch: bool,
+    #[serde(default)]
+    pub launch_delay_secs: u32,
+    #[serde(default = "default_true")]
+    pub auto_close_on_exit: bool,
+    #[serde(default = "default_companion_close_delay")]
+    pub close_delay_secs: u32,
+    #[serde(default = "default_true")]
+    pub close_graceful_first: bool,
+    #[serde(default = "default_force_secs")]
+    pub force_close_after_secs: Option<u32>,
+}
+
+/// Watches a primary process (e.g. a game `.exe`) and manages its companion apps.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessTriggerRule {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// Primary process name to watch (e.g. "cs2.exe" or "Valorant.exe")
+    pub trigger_process_name: String,
+    #[serde(default)]
+    pub trigger_executable_path: Option<String>,
+    #[serde(default)]
+    pub companions: Vec<CompanionApp>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessTriggerStatus {
+    pub trigger_id: String,
+    pub trigger_is_running: bool,
+    pub running_companions: usize,
+    pub pending_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAppInfo {
+    pub process_name: String,
+    pub window_title: Option<String>,
+    pub executable_path: Option<String>,
+    pub pid_count: usize,
+    pub has_visible_window: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IsolationResult {
+    pub closed_apps: Vec<String>,
+    pub kept_count: usize,
+    pub queued_to_launch: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub start_with_windows: bool,
@@ -176,28 +314,26 @@ pub struct AppSettings {
     pub start_minimized_to_tray: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
-    /// Pauses only profiles marked with `pause_in_holiday_mode = true` (e.g. Trabalho).
     #[serde(default)]
     pub holiday_mode: bool,
     #[serde(default)]
     pub holiday_until: Option<String>,
-    /// Pauses ALL profiles and ALL automatic rules.
     #[serde(default)]
     pub pause_all_mode: bool,
     #[serde(default)]
     pub pause_all_until: Option<String>,
     #[serde(default = "default_check_interval")]
     pub check_interval_secs: u64,
-    /// Minimum sequential spacing (seconds) between opening consecutive apps in the launch queue.
     #[serde(default = "default_launch_gap_secs")]
     pub launch_gap_secs: u32,
-    /// Default pre-launch notification countdown (seconds) for new rules.
     #[serde(default = "default_launch_warn_secs")]
     pub default_launch_warn_secs: u32,
     #[serde(default = "default_snooze_mins")]
     pub default_snooze_mins: u32,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default)]
+    pub default_rule_template: DefaultRuleTemplate,
 }
 
 impl Default for AppSettings {
@@ -215,6 +351,7 @@ impl Default for AppSettings {
             default_launch_warn_secs: default_launch_warn_secs(),
             default_snooze_mins: default_snooze_mins(),
             theme: default_theme(),
+            default_rule_template: DefaultRuleTemplate::default(),
         }
     }
 }
@@ -229,13 +366,15 @@ pub struct AppConfig {
     #[serde(default)]
     pub rules: Vec<AppRule>,
     #[serde(default)]
+    pub process_triggers: Vec<ProcessTriggerRule>,
+    #[serde(default)]
     pub settings: AppSettings,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             profiles: vec![
                 Profile {
                     id: "profile-trabalho".to_string(),
@@ -244,6 +383,8 @@ impl Default for AppConfig {
                     description: Some("E-mail, reuniões e ferramentas do expediente".to_string()),
                     enabled: true,
                     pause_in_holiday_mode: true,
+                    is_isolation_mode: false,
+                    allowed_processes: vec![],
                 },
                 Profile {
                     id: "profile-pessoal".to_string(),
@@ -252,6 +393,8 @@ impl Default for AppConfig {
                     description: Some("Apps de uso pessoal, música e mensagens".to_string()),
                     enabled: true,
                     pause_in_holiday_mode: false,
+                    is_isolation_mode: false,
+                    allowed_processes: vec![],
                 },
                 Profile {
                     id: "profile-estudos".to_string(),
@@ -260,9 +403,33 @@ impl Default for AppConfig {
                     description: Some("Leitura, anotações e cursos".to_string()),
                     enabled: true,
                     pause_in_holiday_mode: false,
+                    is_isolation_mode: false,
+                    allowed_processes: vec![],
+                },
+                Profile {
+                    id: "profile-gamer".to_string(),
+                    name: "Gamer Competitivo".to_string(),
+                    color: "#ec4899".to_string(),
+                    description: Some(
+                        "Isolamento: encerra apps de trabalho e extras, mantendo só jogos e voz"
+                            .to_string(),
+                    ),
+                    enabled: true,
+                    pause_in_holiday_mode: false,
+                    is_isolation_mode: true,
+                    allowed_processes: vec![
+                        "steam.exe".to_string(),
+                        "steamwebhelper.exe".to_string(),
+                        "discord.exe".to_string(),
+                        "epicgameslauncher.exe".to_string(),
+                        "riotclientservices.exe".to_string(),
+                        "battle.net.exe".to_string(),
+                        "xboxpcapp.exe".to_string(),
+                    ],
                 },
             ],
             rules: vec![],
+            process_triggers: vec![],
             settings: AppSettings::default(),
         }
     }
@@ -329,6 +496,7 @@ pub struct StartupEntry {
     pub source_label: String,
     pub enabled: bool,
     pub can_toggle: bool,
+    pub requires_admin: bool,
     pub already_imported: bool,
 }
 
@@ -392,9 +560,11 @@ pub struct PowerToysInfo {
 pub struct AppSnapshot {
     pub config: AppConfig,
     pub statuses: Vec<RuleRuntimeStatus>,
+    pub process_trigger_statuses: Vec<ProcessTriggerStatus>,
     pub pending_warnings: Vec<PendingCloseWarning>,
     pub pending_launches: Vec<PendingLaunchNotification>,
     pub logs: Vec<ActivityLogEntry>,
+    pub is_admin: bool,
     pub now_iso: String,
 }
 
@@ -415,7 +585,7 @@ fn default_launch_gap_secs() -> u32 {
 }
 
 fn default_launch_order() -> i32 {
-    10
+    1
 }
 
 fn default_check_interval() -> u64 {
@@ -426,10 +596,26 @@ fn default_snooze_mins() -> u32 {
     15
 }
 
+fn default_companion_close_delay() -> u32 {
+    5
+}
+
+fn default_force_secs() -> Option<u32> {
+    Some(10)
+}
+
+fn default_weekdays() -> Vec<u8> {
+    vec![1, 2, 3, 4, 5]
+}
+
+fn default_start_time() -> String {
+    "08:00".to_string()
+}
+
 fn default_theme() -> String {
     "dark".to_string()
 }
 
 fn default_version() -> u32 {
-    2
+    3
 }

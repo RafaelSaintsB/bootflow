@@ -6,13 +6,15 @@ mod windows_api;
 use chrono::{DateTime, Duration, Local};
 use models::{
     ActivityLogEntry, AppConfig, AppRule, AppSettings, AppSnapshot, BrowserInfo, InstalledStartApp,
-    MonitorInfo, PendingCloseWarning, PendingLaunchNotification, PowerToysInfo, Profile,
-    RuleRuntimeStatus, StartupEntry,
+    IsolationResult, MonitorInfo, PendingCloseWarning, PendingLaunchNotification, PowerToysInfo,
+    ProcessTriggerRule, ProcessTriggerStatus, Profile, RuleRuntimeStatus, RunningAppInfo,
+    StartupEntry,
 };
 use scheduler::{
-    check_pause_modes_expired, evaluate_tick, QueuedLaunch, RuleRuntimeMemory, SchedulerAction,
+    check_pause_modes_expired, evaluate_process_triggers, evaluate_tick, CompanionAction,
+    QueuedLaunch, RuleRuntimeMemory, SchedulerAction, TriggerRuntimeMemory,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -29,14 +31,18 @@ const ALERT_WINDOW_LABEL: &str = "close-alert";
 pub struct InnerState {
     pub config: AppConfig,
     pub memory: HashMap<String, RuleRuntimeMemory>,
+    pub trigger_memory: HashMap<String, TriggerRuntimeMemory>,
     pub launch_queue: Vec<QueuedLaunch>,
     pub last_launch_completed_at: Option<DateTime<Local>>,
     pub logs: Vec<ActivityLogEntry>,
     pub statuses: Vec<RuleRuntimeStatus>,
+    pub process_trigger_statuses: Vec<ProcessTriggerStatus>,
+    pub has_companion_timers: bool,
     pub pending_warnings: Vec<PendingCloseWarning>,
     pub pending_launches: Vec<PendingLaunchNotification>,
     pub test_warning: Option<PendingCloseWarning>,
     pub test_launch: Option<PendingLaunchNotification>,
+    pub is_admin: bool,
 }
 
 pub struct SharedState(pub Arc<Mutex<InnerState>>);
@@ -83,9 +89,11 @@ fn build_snapshot(inner: &InnerState) -> AppSnapshot {
     AppSnapshot {
         config: inner.config.clone(),
         statuses: inner.statuses.clone(),
+        process_trigger_statuses: inner.process_trigger_statuses.clone(),
         pending_warnings: warnings,
         pending_launches: launches,
         logs: inner.logs.clone(),
+        is_admin: inner.is_admin,
         now_iso: Local::now().to_rfc3339(),
     }
 }
@@ -207,10 +215,15 @@ fn rebuild_tray_menu(app: &AppHandle, config: &AppConfig) {
 
     let mut profile_items: Vec<MenuItem<tauri::Wry>> = Vec::new();
     for p in &config.profiles {
+        let label = if p.is_isolation_mode {
+            format!("Ativar isolamento: {}", p.name)
+        } else {
+            format!("Iniciar perfil: {}", p.name)
+        };
         if let Ok(item) = MenuItem::with_id(
             app,
             format!("tray_profile_run::{}", p.id),
-            format!("Iniciar perfil: {}", p.name),
+            label,
             true,
             None::<&str>,
         ) {
@@ -239,13 +252,27 @@ fn rebuild_tray_menu(app: &AppHandle, config: &AppConfig) {
         } else {
             Menu::with_items(
                 app,
-                &[&open_item, &sep1, &holiday_item, &pause_all_item, &sep2, &quit_item],
+                &[
+                    &open_item,
+                    &sep1,
+                    &holiday_item,
+                    &pause_all_item,
+                    &sep2,
+                    &quit_item,
+                ],
             )
         }
     } else {
         Menu::with_items(
             app,
-            &[&open_item, &sep1, &holiday_item, &pause_all_item, &sep2, &quit_item],
+            &[
+                &open_item,
+                &sep1,
+                &holiday_item,
+                &pause_all_item,
+                &sep2,
+                &quit_item,
+            ],
         )
     };
 
@@ -324,17 +351,22 @@ async fn run_scheduler_cycle(
     is_initial_boot_tick: bool,
     elapsed_secs: i64,
 ) {
-    let rules_clone = {
+    let (rules_clone, triggers_clone) = {
         let inner = shared.lock().await;
-        inner.config.rules.clone()
+        (
+            inner.config.rules.clone(),
+            inner.config.process_triggers.clone(),
+        )
     };
 
-    let running_map =
-        tokio::task::spawn_blocking(move || windows_api::check_running_rules(&rules_clone))
-            .await
-            .unwrap_or_default();
+    let (running_map, trigger_running_map, companion_running_map) =
+        tokio::task::spawn_blocking(move || {
+            windows_api::check_all_running_states(&rules_clone, &triggers_clone)
+        })
+        .await
+        .unwrap_or_default();
 
-    let (actions, tray_config_update) = {
+    let (actions, companion_actions, tray_config_update) = {
         let mut inner = shared.lock().await;
         let now = Local::now();
         let (holiday_resumed, pause_all_resumed) =
@@ -367,7 +399,6 @@ async fn run_scheduler_cycle(
             }
         }
 
-        // Countdown simulated test popups if active
         if let Some(ref mut tw) = inner.test_warning {
             tw.remaining_secs -= elapsed_secs;
             if tw.remaining_secs <= 0 {
@@ -385,6 +416,7 @@ async fn run_scheduler_cycle(
         let InnerState {
             ref config,
             ref mut memory,
+            ref mut trigger_memory,
             ref mut launch_queue,
             ..
         } = *inner;
@@ -398,7 +430,18 @@ async fn run_scheduler_cycle(
             now,
             is_initial_boot_tick,
         );
+
+        let (comp_acts, trig_statuses, has_comp_timers) = evaluate_process_triggers(
+            config,
+            trigger_memory,
+            &trigger_running_map,
+            &companion_running_map,
+            now,
+        );
+
         inner.statuses = statuses;
+        inner.process_trigger_statuses = trig_statuses;
+        inner.has_companion_timers = has_comp_timers;
         inner.pending_warnings = warnings;
         inner.pending_launches = launches;
 
@@ -407,7 +450,7 @@ async fn run_scheduler_cycle(
         } else {
             None
         };
-        (acts, cfg_for_tray)
+        (acts, comp_acts, cfg_for_tray)
     };
 
     if let Some(cfg) = tray_config_update {
@@ -460,6 +503,104 @@ async fn run_scheduler_cycle(
         }
     }
 
+    // Execute companion app triggers (launch / close)
+    for comp_act in companion_actions {
+        match comp_act {
+            CompanionAction::Launch {
+                trigger_id,
+                trigger_name,
+                companion_id,
+            } => {
+                let comp_opt = {
+                    let inner = shared.lock().await;
+                    inner
+                        .config
+                        .process_triggers
+                        .iter()
+                        .find(|t| t.id == trigger_id)
+                        .and_then(|t| t.companions.iter().find(|c| c.id == companion_id))
+                        .cloned()
+                };
+                if let Some(comp) = comp_opt {
+                    let target = comp.target.clone();
+                    let res = tokio::task::spawn_blocking(move || windows_api::launch_target(&target))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Falha interna: {e}")));
+                    let mut inner = shared.lock().await;
+                    match res {
+                        Ok(msg) => push_log(
+                            &mut inner,
+                            make_log(
+                                Some(trigger_id),
+                                comp.name,
+                                "companion_launch",
+                                format!("Gatilho '{trigger_name}' — {msg}"),
+                                true,
+                            ),
+                        ),
+                        Err(err) => push_log(
+                            &mut inner,
+                            make_log(
+                                Some(trigger_id),
+                                comp.name,
+                                "companion_launch",
+                                format!("Gatilho '{trigger_name}' — Erro: {err}"),
+                                false,
+                            ),
+                        ),
+                    }
+                }
+            }
+            CompanionAction::Close {
+                trigger_id,
+                trigger_name,
+                companion_id,
+            } => {
+                let comp_opt = {
+                    let inner = shared.lock().await;
+                    inner
+                        .config
+                        .process_triggers
+                        .iter()
+                        .find(|t| t.id == trigger_id)
+                        .and_then(|t| t.companions.iter().find(|c| c.id == companion_id))
+                        .cloned()
+                };
+                if let Some(comp) = comp_opt {
+                    let res = windows_api::close_target(
+                        &comp.target,
+                        comp.close_graceful_first,
+                        comp.force_close_after_secs,
+                    )
+                    .await;
+                    let mut inner = shared.lock().await;
+                    match res {
+                        Ok(msg) => push_log(
+                            &mut inner,
+                            make_log(
+                                Some(trigger_id),
+                                comp.name,
+                                "companion_close",
+                                format!("Gatilho '{trigger_name}' encerrou — {msg}"),
+                                true,
+                            ),
+                        ),
+                        Err(err) => push_log(
+                            &mut inner,
+                            make_log(
+                                Some(trigger_id),
+                                comp.name,
+                                "companion_close",
+                                format!("Gatilho '{trigger_name}' encerrou — Erro: {err}"),
+                                false,
+                            ),
+                        ),
+                    }
+                }
+            }
+        }
+    }
+
     emit_update(app, shared).await;
 }
 
@@ -494,16 +635,20 @@ async fn save_rule(
             win.id = Uuid::new_v4().to_string();
         }
     }
+    let desired_order = rule.launch_order.max(1);
+    let rule_id = rule.id.clone();
 
     {
         let mut inner = state.0.lock().await;
         if let Some(pos) = inner.config.rules.iter().position(|r| r.id == rule.id) {
-            inner.config.rules[pos] = rule.clone();
+            inner.config.rules[pos] = rule;
         } else {
-            inner.config.rules.push(rule.clone());
+            inner.config.rules.push(rule);
         }
-        inner.memory.remove(&rule.id);
-        inner.launch_queue.retain(|q| q.rule_id != rule.id);
+        // Strict continuous 1..=N ordering with automatic shifting of adjacent rules
+        storage::reorder_rule_strict(&mut inner.config.rules, &rule_id, desired_order);
+        inner.memory.remove(&rule_id);
+        inner.launch_queue.retain(|q| q.rule_id != rule_id);
         storage::save_config(&inner.config)?;
     }
 
@@ -521,6 +666,7 @@ async fn delete_rule(
     {
         let mut inner = state.0.lock().await;
         inner.config.rules.retain(|r| r.id != rule_id);
+        storage::normalize_launch_orders(&mut inner.config.rules);
         inner.memory.remove(&rule_id);
         inner.launch_queue.retain(|q| q.rule_id != rule_id);
         inner.pending_warnings.retain(|w| w.rule_id != rule_id);
@@ -563,9 +709,7 @@ async fn reorder_rule(
 ) -> Result<AppSnapshot, String> {
     {
         let mut inner = state.0.lock().await;
-        if let Some(r) = inner.config.rules.iter_mut().find(|r| r.id == rule_id) {
-            r.launch_order = new_order;
-        }
+        storage::reorder_rule_strict(&mut inner.config.rules, &rule_id, new_order);
         storage::save_config(&inner.config)?;
     }
     run_scheduler_cycle(&app, &state.0, false, 0).await;
@@ -837,6 +981,11 @@ async fn delete_profile(
                 rule.profile_id = None;
             }
         }
+        for trig in &mut inner.config.process_triggers {
+            if trig.profile_id.as_deref() == Some(profile_id.as_str()) {
+                trig.profile_id = None;
+            }
+        }
         storage::save_config(&inner.config)?;
         inner.config.clone()
     };
@@ -872,14 +1021,14 @@ async fn run_profile_internal(
     shared: &Arc<Mutex<InnerState>>,
     profile_id: &str,
 ) -> Result<usize, String> {
-    let (profile_name, mut rules, gap_secs) = {
+    let (profile, mut rules, gap_secs) = {
         let inner = shared.lock().await;
-        let pname = inner
+        let prof = inner
             .config
             .profiles
             .iter()
             .find(|p| p.id == profile_id)
-            .map(|p| p.name.clone())
+            .cloned()
             .ok_or_else(|| "Perfil não encontrado".to_string())?;
         let rules: Vec<AppRule> = inner
             .config
@@ -888,10 +1037,14 @@ async fn run_profile_internal(
             .filter(|r| r.profile_id.as_deref() == Some(profile_id))
             .cloned()
             .collect();
-        (pname, rules, inner.config.settings.launch_gap_secs)
+        (prof, rules, inner.config.settings.launch_gap_secs)
     };
 
-    // Respect launch_order sequentially!
+    if profile.is_isolation_mode {
+        let res = activate_isolation_profile_internal(app, shared, profile_id).await?;
+        return Ok(res.queued_to_launch);
+    }
+
     rules.sort_by(|a, b| {
         a.launch_order
             .cmp(&b.launch_order)
@@ -899,31 +1052,152 @@ async fn run_profile_internal(
     });
 
     let total = rules.len();
-    let app_clone = app.clone();
-    let shared_clone = shared.clone();
-
-    // Enqueue all profile rules sequentially so they open cleanly one-by-one without freezing PC
     {
-        let mut inner = shared_clone.lock().await;
+        let mut inner = shared.lock().await;
         for rule in rules {
             if !inner.launch_queue.iter().any(|q| q.rule_id == rule.id) {
+                let effective_warn = if rule.notify_on_launch {
+                    rule.warn_before_launch_secs.min(gap_secs.max(3))
+                } else {
+                    0
+                };
                 inner.launch_queue.push(QueuedLaunch {
                     rule_id: rule.id.clone(),
                     rule_name: rule.name.clone(),
-                    profile_name: Some(profile_name.clone()),
-                    reason: format!("Execução do perfil '{profile_name}'"),
+                    profile_name: Some(profile.name.clone()),
+                    reason: format!("Execução do perfil '{}'", profile.name),
                     window_key: format!("manual-profile|{}", Local::now().format("%Y-%m-%d")),
                     launch_order: rule.launch_order,
                     extra_delay_secs: 0,
-                    warn_secs: rule.warn_before_launch_secs.min(gap_secs.max(3)),
+                    notify_on_launch: rule.notify_on_launch,
+                    warn_secs: effective_warn,
                     execute_at: None,
                 });
             }
         }
     }
 
-    run_scheduler_cycle(&app_clone, &shared_clone, false, 0).await;
+    run_scheduler_cycle(app, shared, false, 0).await;
     Ok(total)
+}
+
+async fn activate_isolation_profile_internal(
+    app: &AppHandle,
+    shared: &Arc<Mutex<InnerState>>,
+    profile_id: &str,
+) -> Result<IsolationResult, String> {
+    let (profile, mut rules, allowed_set, gap_secs) = {
+        let inner = shared.lock().await;
+        let prof = inner
+            .config
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+            .ok_or_else(|| "Perfil não encontrado".to_string())?;
+        let rules: Vec<AppRule> = inner
+            .config
+            .rules
+            .iter()
+            .filter(|r| r.profile_id.as_deref() == Some(profile_id))
+            .cloned()
+            .collect();
+
+        let mut allowed: HashSet<String> = prof
+            .allowed_processes
+            .iter()
+            .map(|s| windows_api::normalize_exe_name(s))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        for r in &rules {
+            for pn in windows_api::target_process_names(&r.target) {
+                allowed.insert(pn);
+            }
+        }
+        // Also allow trigger processes & companions belonging to this profile
+        for t in inner
+            .config
+            .process_triggers
+            .iter()
+            .filter(|t| t.profile_id.as_deref() == Some(profile_id))
+        {
+            allowed.insert(windows_api::normalize_exe_name(&t.trigger_process_name));
+            for c in &t.companions {
+                for pn in windows_api::target_process_names(&c.target) {
+                    allowed.insert(pn);
+                }
+            }
+        }
+
+        (prof, rules, allowed, inner.config.settings.launch_gap_secs)
+    };
+
+    rules.sort_by(|a, b| a.launch_order.cmp(&b.launch_order));
+    let queued_count = rules.len();
+
+    let isolation_res = windows_api::close_non_allowed_user_apps(allowed_set, queued_count).await;
+
+    {
+        let mut inner = shared.lock().await;
+        for rule in rules {
+            if !inner.launch_queue.iter().any(|q| q.rule_id == rule.id) {
+                let effective_warn = if rule.notify_on_launch {
+                    rule.warn_before_launch_secs.min(gap_secs.max(3))
+                } else {
+                    0
+                };
+                inner.launch_queue.push(QueuedLaunch {
+                    rule_id: rule.id.clone(),
+                    rule_name: rule.name.clone(),
+                    profile_name: Some(profile.name.clone()),
+                    reason: format!("Modo Isolamento '{}'", profile.name),
+                    window_key: format!("isolation|{}", Local::now().format("%Y-%m-%d")),
+                    launch_order: rule.launch_order,
+                    extra_delay_secs: 0,
+                    notify_on_launch: rule.notify_on_launch,
+                    warn_secs: effective_warn,
+                    execute_at: None,
+                });
+            }
+        }
+
+        let details = if isolation_res.closed_apps.is_empty() {
+            format!(
+                "Nenhum app externo encerrado ({} mantido(s), {} na fila)",
+                isolation_res.kept_count, isolation_res.queued_to_launch
+            )
+        } else {
+            format!(
+                "Encerrado(s): {} ({} mantido(s), {} na fila)",
+                isolation_res.closed_apps.join(", "),
+                isolation_res.kept_count,
+                isolation_res.queued_to_launch
+            )
+        };
+        push_log(
+            &mut inner,
+            make_log(
+                None,
+                format!("Isolamento · {}", profile.name),
+                "isolation_activate",
+                details,
+                true,
+            ),
+        );
+    }
+
+    run_scheduler_cycle(app, shared, false, 0).await;
+    Ok(isolation_res)
+}
+
+#[tauri::command]
+async fn activate_isolation_profile(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    profile_id: String,
+) -> Result<IsolationResult, String> {
+    activate_isolation_profile_internal(&app, &state.0, &profile_id).await
 }
 
 #[tauri::command]
@@ -996,6 +1270,178 @@ async fn close_profile_now(
     run_scheduler_cycle(&app, &state.0, false, 0).await;
     Ok(closed)
 }
+
+// =============================================================================
+// Process Triggers / Companion App Commands
+// =============================================================================
+
+#[tauri::command]
+async fn save_process_trigger(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    mut trigger: ProcessTriggerRule,
+) -> Result<AppSnapshot, String> {
+    if trigger.id.trim().is_empty() {
+        trigger.id = format!("trig-{}", Uuid::new_v4());
+    }
+    for comp in &mut trigger.companions {
+        if comp.id.trim().is_empty() {
+            comp.id = format!("comp-{}", Uuid::new_v4());
+        }
+    }
+    let tid = trigger.id.clone();
+
+    {
+        let mut inner = state.0.lock().await;
+        if let Some(pos) = inner
+            .config
+            .process_triggers
+            .iter()
+            .position(|t| t.id == trigger.id)
+        {
+            inner.config.process_triggers[pos] = trigger;
+        } else {
+            inner.config.process_triggers.push(trigger);
+        }
+        inner.trigger_memory.remove(&tid);
+        storage::save_config(&inner.config)?;
+    }
+
+    run_scheduler_cycle(&app, &state.0, false, 0).await;
+    let inner = state.0.lock().await;
+    Ok(build_snapshot(&inner))
+}
+
+#[tauri::command]
+async fn delete_process_trigger(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    trigger_id: String,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut inner = state.0.lock().await;
+        inner.config.process_triggers.retain(|t| t.id != trigger_id);
+        inner.trigger_memory.remove(&trigger_id);
+        storage::save_config(&inner.config)?;
+    }
+    run_scheduler_cycle(&app, &state.0, false, 0).await;
+    let inner = state.0.lock().await;
+    Ok(build_snapshot(&inner))
+}
+
+#[tauri::command]
+async fn toggle_process_trigger(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    trigger_id: String,
+    enabled: bool,
+) -> Result<AppSnapshot, String> {
+    {
+        let mut inner = state.0.lock().await;
+        if let Some(t) = inner
+            .config
+            .process_triggers
+            .iter_mut()
+            .find(|t| t.id == trigger_id)
+        {
+            t.enabled = enabled;
+        }
+        storage::save_config(&inner.config)?;
+    }
+    run_scheduler_cycle(&app, &state.0, false, 0).await;
+    let inner = state.0.lock().await;
+    Ok(build_snapshot(&inner))
+}
+
+#[tauri::command]
+async fn run_companion_now(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    trigger_id: String,
+    companion_id: String,
+) -> Result<String, String> {
+    let comp = {
+        let inner = state.0.lock().await;
+        inner
+            .config
+            .process_triggers
+            .iter()
+            .find(|t| t.id == trigger_id)
+            .and_then(|t| t.companions.iter().find(|c| c.id == companion_id))
+            .cloned()
+            .ok_or_else(|| "App auxiliar não encontrado".to_string())?
+    };
+
+    let target = comp.target.clone();
+    let res = tokio::task::spawn_blocking(move || windows_api::launch_target(&target))
+        .await
+        .map_err(|e| format!("Erro interno: {e}"))?;
+
+    {
+        let mut inner = state.0.lock().await;
+        match &res {
+            Ok(msg) => push_log(
+                &mut inner,
+                make_log(Some(trigger_id), comp.name, "companion_launch", msg, true),
+            ),
+            Err(err) => push_log(
+                &mut inner,
+                make_log(Some(trigger_id), comp.name, "companion_launch", err, false),
+            ),
+        }
+    }
+
+    run_scheduler_cycle(&app, &state.0, false, 0).await;
+    res
+}
+
+#[tauri::command]
+async fn close_companion_now(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    trigger_id: String,
+    companion_id: String,
+) -> Result<String, String> {
+    let comp = {
+        let inner = state.0.lock().await;
+        inner
+            .config
+            .process_triggers
+            .iter()
+            .find(|t| t.id == trigger_id)
+            .and_then(|t| t.companions.iter().find(|c| c.id == companion_id))
+            .cloned()
+            .ok_or_else(|| "App auxiliar não encontrado".to_string())?
+    };
+
+    let res = windows_api::close_target(
+        &comp.target,
+        comp.close_graceful_first,
+        comp.force_close_after_secs,
+    )
+    .await;
+
+    {
+        let mut inner = state.0.lock().await;
+        match &res {
+            Ok(msg) => push_log(
+                &mut inner,
+                make_log(Some(trigger_id), comp.name, "companion_close", msg, true),
+            ),
+            Err(err) => push_log(
+                &mut inner,
+                make_log(Some(trigger_id), comp.name, "companion_close", err, false),
+            ),
+        }
+    }
+
+    run_scheduler_cycle(&app, &state.0, false, 0).await;
+    res
+}
+
+// =============================================================================
+// Settings, Pause Modes & Notifications
+// =============================================================================
 
 #[tauri::command]
 async fn update_settings(
@@ -1260,6 +1706,17 @@ async fn trigger_test_launch_warning(
     Ok(build_snapshot(&inner))
 }
 
+// =============================================================================
+// System Discovery, Startup Scanner & Elevation
+// =============================================================================
+
+#[tauri::command]
+async fn restart_as_admin(app: AppHandle) -> Result<(), String> {
+    windows_api::restart_as_admin()?;
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 async fn scan_startup(state: State<'_, SharedState>) -> Result<Vec<StartupEntry>, String> {
     let rules = {
@@ -1308,6 +1765,13 @@ async fn toggle_startup_entry(
     tokio::task::spawn_blocking(move || windows_api::scan_windows_startup(&rules))
         .await
         .map_err(|e| format!("Erro ao atualizar lista: {e}"))
+}
+
+#[tauri::command]
+async fn list_running_user_apps() -> Result<Vec<RunningAppInfo>, String> {
+    tokio::task::spawn_blocking(windows_api::list_running_user_apps)
+        .await
+        .map_err(|e| format!("Erro ao listar aplicativos em execução: {e}"))
 }
 
 #[tauri::command]
@@ -1370,8 +1834,9 @@ async fn import_config_json(
     state: State<'_, SharedState>,
     json: String,
 ) -> Result<AppSnapshot, String> {
-    let parsed: AppConfig =
+    let mut parsed: AppConfig =
         serde_json::from_str(&json).map_err(|e| format!("JSON inválido: {e}"))?;
+    storage::normalize_launch_orders(&mut parsed.rules);
     let _ = windows_api::set_self_autostart(
         parsed.settings.start_with_windows,
         parsed.settings.start_minimized_to_tray,
@@ -1380,6 +1845,7 @@ async fn import_config_json(
         let mut inner = state.0.lock().await;
         inner.config = parsed.clone();
         inner.memory.clear();
+        inner.trigger_memory.clear();
         inner.launch_queue.clear();
         storage::save_config(&inner.config)?;
         push_log(
@@ -1405,20 +1871,30 @@ async fn import_config_json(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Allow previous non-elevated instance to release the single-instance lock during UAC elevation
+    if std::env::args().any(|a| a == "--elevated-relaunch") {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+
     let initial_config = storage::load_config();
     let initial_logs = storage::load_logs();
+    let is_admin = windows_api::is_running_as_admin();
 
     let shared = Arc::new(Mutex::new(InnerState {
         config: initial_config.clone(),
         memory: HashMap::new(),
+        trigger_memory: HashMap::new(),
         launch_queue: Vec::new(),
         last_launch_completed_at: None,
         logs: initial_logs,
         statuses: vec![],
+        process_trigger_statuses: vec![],
+        has_companion_timers: false,
         pending_warnings: vec![],
         pending_launches: vec![],
         test_warning: None,
         test_launch: None,
+        is_admin,
     }));
 
     let launched_minimized = std::env::args().any(|a| a == "--minimized");
@@ -1541,9 +2017,6 @@ pub fn run() {
             let _ = tray_builder.build(app);
             rebuild_tray_menu(app.handle(), &initial_config);
 
-            // Adaptive background scheduler loop:
-            // ticks every 1s when a sequential launch or close countdown is active,
-            // and every `check_interval_secs` when idle.
             let app_handle = app.handle().clone();
             let bg_state = shared.clone();
             tauri::async_runtime::spawn(async move {
@@ -1556,9 +2029,12 @@ pub fn run() {
                         let fast_mode = !inner.launch_queue.is_empty()
                             || !inner.pending_warnings.is_empty()
                             || inner.test_warning.is_some()
-                            || inner.test_launch.is_some();
+                            || inner.test_launch.is_some()
+                            || inner.has_companion_timers;
                         if fast_mode {
                             1
+                        } else if !inner.config.process_triggers.is_empty() {
+                            inner.config.settings.check_interval_secs.clamp(3, 5)
                         } else {
                             inner.config.settings.check_interval_secs.clamp(5, 300)
                         }
@@ -1600,7 +2076,13 @@ pub fn run() {
             delete_profile,
             toggle_profile,
             run_profile_now,
+            activate_isolation_profile,
             close_profile_now,
+            save_process_trigger,
+            delete_process_trigger,
+            toggle_process_trigger,
+            run_companion_now,
+            close_companion_now,
             update_settings,
             toggle_holiday_mode,
             toggle_pause_all_mode,
@@ -1608,8 +2090,10 @@ pub fn run() {
             dismiss_close_today,
             trigger_test_warning,
             trigger_test_launch_warning,
+            restart_as_admin,
             scan_startup,
             toggle_startup_entry,
+            list_running_user_apps,
             list_start_apps,
             list_browsers,
             list_monitors,

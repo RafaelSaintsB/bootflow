@@ -189,13 +189,14 @@ export function RulesView({
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex items-start gap-3 min-w-0 flex-1">
-                    {/* Order Controls */}
+                    {/* Order Controls (continuous 1..N without duplicates) */}
                     <div className="flex flex-col items-center gap-0.5 shrink-0 pt-0.5">
                       <button
+                        disabled={rule.launchOrder <= 1}
                         onClick={() =>
                           onReorderRule(rule.id, Math.max(1, rule.launchOrder - 1))
                         }
-                        className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-800 dark:hover:text-white cursor-pointer"
+                        className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-800 dark:hover:text-white disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
                         title="Subir na ordem de abertura"
                       >
                         <ChevronUp className="w-3.5 h-3.5" />
@@ -204,8 +205,9 @@ export function RulesView({
                         #{rule.launchOrder}
                       </span>
                       <button
+                        disabled={rule.launchOrder >= snapshot.config.rules.length}
                         onClick={() => onReorderRule(rule.id, rule.launchOrder + 1)}
-                        className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-800 dark:hover:text-white cursor-pointer"
+                        className="p-0.5 rounded hover:bg-zinc-200 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-800 dark:hover:text-white disabled:opacity-25 disabled:cursor-not-allowed cursor-pointer"
                         title="Descer na ordem de abertura"
                       >
                         <ChevronDown className="w-3.5 h-3.5" />
@@ -282,7 +284,7 @@ export function RulesView({
                           ))
                         )}
 
-                        {rule.warnBeforeLaunchSecs > 0 && (
+                        {rule.notifyOnLaunch && rule.warnBeforeLaunchSecs > 0 && (
                           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-xs">
                             <Bell className="w-3.5 h-3.5" />
                             Aviso {rule.warnBeforeLaunchSecs}s
@@ -300,9 +302,9 @@ export function RulesView({
                           <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-300 text-xs">
                             <ShieldAlert className="w-3.5 h-3.5" />
                             Auto-fechar
-                            {rule.warnBeforeCloseMins > 0
+                            {rule.notifyOnClose && rule.warnBeforeCloseMins > 0
                               ? ` (${rule.warnBeforeCloseMins}m antes)`
-                              : ""}
+                              : " (silencioso)"}
                           </span>
                         )}
                       </div>

@@ -10,12 +10,23 @@ import {
   Save,
   Check,
   Rocket,
+  SlidersHorizontal,
 } from "lucide-react";
 import { api } from "../api";
-import type { AppSettings } from "../types";
+import {
+  DAYS_PT,
+  PLACEMENT_LABELS,
+  SCHEDULE_MODE_LABELS,
+  type AppSettings,
+  type DefaultRuleTemplate,
+  type Profile,
+  type ScheduleMode,
+  type WindowPlacementMode,
+} from "../types";
 
 interface SettingsViewProps {
   settings: AppSettings;
+  profiles: Profile[];
   onSaveSettings: (settings: AppSettings) => Promise<void>;
   onToggleHoliday: (enabled: boolean, until?: string | null) => Promise<void>;
   onTogglePauseAll: (enabled: boolean, until?: string | null) => Promise<void>;
@@ -26,6 +37,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  profiles,
   onSaveSettings,
   onToggleHoliday,
   onTogglePauseAll,
@@ -33,13 +45,34 @@ export function SettingsView({
   onTestLaunchWarning,
   onImportJson,
 }: SettingsViewProps) {
-  const [draft, setDraft] = useState<AppSettings>({ ...settings });
+  const [draft, setDraft] = useState<AppSettings>(() =>
+    structuredClone(settings)
+  );
   const [savedToast, setSavedToast] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [holidayUntil, setHolidayUntil] = useState(settings.holidayUntil ?? "");
   const [pauseAllUntil, setPauseAllUntil] = useState(
     settings.pauseAllUntil ?? ""
   );
+
+  const tpl = draft.defaultRuleTemplate;
+  const updateTpl = (patch: Partial<DefaultRuleTemplate>) => {
+    setDraft((prev) => ({
+      ...prev,
+      defaultRuleTemplate: {
+        ...prev.defaultRuleTemplate,
+        ...patch,
+      },
+    }));
+  };
+
+  const toggleTplDay = (day: number) => {
+    const exists = tpl.days.includes(day);
+    const next = exists
+      ? tpl.days.filter((d) => d !== day)
+      : [...tpl.days, day].sort((a, b) => a - b);
+    updateTpl({ days: next });
+  };
 
   const handleSave = async () => {
     setStatusMsg(null);
@@ -89,7 +122,7 @@ export function SettingsView({
             Configurações
           </h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Inicialização com o Windows, fila sequencial, Modo Feriado, Pausa Total e backup.
+            Inicialização, regra padrão, fila sequencial, Modo Feriado, Pausa Total e backup.
           </p>
         </div>
 
@@ -116,6 +149,220 @@ export function SettingsView({
           {statusMsg}
         </div>
       )}
+
+      {/* Default Rule Template */}
+      <div className="rounded-2xl bg-white dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="w-4 h-4 text-indigo-500" />
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900 dark:text-white">
+              Modelo de Regra Padrão
+            </h2>
+            <p className="text-xs text-zinc-500">
+              Toda vez que você criar uma nova regra (ou migrar do Startup), esses valores serão pré-preenchidos automaticamente.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div>
+            <label className="block text-xs text-zinc-500 mb-1">
+              Perfil padrão
+            </label>
+            <select
+              value={tpl.profileId ?? ""}
+              onChange={(e) =>
+                updateTpl({ profileId: e.target.value || null })
+              }
+              className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-xs"
+            >
+              <option value="">Sem perfil</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-zinc-500 mb-1">
+              Tipo de gatilho padrão
+            </label>
+            <select
+              value={tpl.scheduleMode}
+              onChange={(e) =>
+                updateTpl({ scheduleMode: e.target.value as ScheduleMode })
+              }
+              className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-xs"
+            >
+              {(
+                Object.entries(SCHEDULE_MODE_LABELS) as Array<
+                  [ScheduleMode, string]
+                >
+              ).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs text-zinc-500 mb-1">
+              Posição de janela padrão
+            </label>
+            <select
+              value={tpl.windowPlacementMode}
+              onChange={(e) =>
+                updateTpl({
+                  windowPlacementMode: e.target.value as WindowPlacementMode,
+                })
+              }
+              className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-xs"
+            >
+              {(
+                Object.entries(PLACEMENT_LABELS) as Array<
+                  [WindowPlacementMode, string]
+                >
+              ).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Default Days + Hours */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {DAYS_PT.map((d) => {
+              const on = tpl.days.includes(d.id);
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => toggleTplDay(d.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                    on
+                      ? "bg-indigo-600 text-white"
+                      : "bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
+                  }`}
+                >
+                  {d.short}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-zinc-500">Início:</label>
+            <input
+              type="time"
+              value={tpl.startTime}
+              onChange={(e) => updateTpl({ startTime: e.target.value })}
+              className="rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1 text-xs font-mono"
+            />
+            <label className="text-xs text-zinc-500">Fim:</label>
+            <input
+              type="time"
+              value={tpl.endTime ?? ""}
+              onChange={(e) =>
+                updateTpl({ endTime: e.target.value || null })
+              }
+              className="rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        {/* Default Notification & Auto-Close Toggles */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+          <div className="space-y-2.5">
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tpl.notifyOnLaunch}
+                onChange={(e) =>
+                  updateTpl({ notifyOnLaunch: e.target.checked })
+                }
+                className="accent-indigo-500"
+              />
+              <span>Notificar antes de abrir</span>
+              {tpl.notifyOnLaunch && (
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={tpl.warnBeforeLaunchSecs}
+                  onChange={(e) =>
+                    updateTpl({
+                      warnBeforeLaunchSecs: Math.max(
+                        1,
+                        Number(e.target.value) || 10
+                      ),
+                    })
+                  }
+                  className="w-16 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-2 py-0.5 text-xs font-mono"
+                />
+              )}
+              {tpl.notifyOnLaunch && <span className="text-zinc-400">seg</span>}
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tpl.launchOnBootIfInWindow}
+                onChange={(e) =>
+                  updateTpl({ launchOnBootIfInWindow: e.target.checked })
+                }
+                className="accent-indigo-500"
+              />
+              <span>Abrir ao ligar o PC se dentro da janela</span>
+            </label>
+          </div>
+
+          <div className="space-y-2.5">
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tpl.autoClose}
+                onChange={(e) => updateTpl({ autoClose: e.target.checked })}
+                className="accent-indigo-500"
+              />
+              <span>Ativar encerramento automático por padrão</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tpl.notifyOnClose}
+                onChange={(e) => updateTpl({ notifyOnClose: e.target.checked })}
+                className="accent-indigo-500"
+              />
+              <span>Notificar antes de encerrar</span>
+              {tpl.notifyOnClose && (
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={tpl.warnBeforeCloseMins}
+                  onChange={(e) =>
+                    updateTpl({
+                      warnBeforeCloseMins: Math.max(
+                        1,
+                        Number(e.target.value) || 5
+                      ),
+                    })
+                  }
+                  className="w-16 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-2 py-0.5 text-xs font-mono"
+                />
+              )}
+              {tpl.notifyOnClose && <span className="text-zinc-400">min</span>}
+            </label>
+          </div>
+        </div>
+      </div>
 
       {/* Windows & Tray */}
       <div className="rounded-2xl bg-white dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
@@ -268,10 +515,10 @@ export function SettingsView({
           Fila Sequencial, Notificações e Tema
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           <div>
             <label className="block text-xs text-zinc-500 mb-1">
-              Intervalo entre apps (seg)
+              Intervalo entre apps na fila (seg)
             </label>
             <input
               type="number"
@@ -282,28 +529,6 @@ export function SettingsView({
                 setDraft({
                   ...draft,
                   launchGapSecs: Math.max(1, Number(e.target.value) || 5),
-                })
-              }
-              className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-sm font-mono"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs text-zinc-500 mb-1">
-              Aviso padrão abertura (seg)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={120}
-              value={draft.defaultLaunchWarnSecs}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  defaultLaunchWarnSecs: Math.max(
-                    0,
-                    Number(e.target.value) || 0
-                  ),
                 })
               }
               className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-sm font-mono"
@@ -368,7 +593,7 @@ export function SettingsView({
               Testar janelas flutuantes de notificação
             </p>
             <p className="text-[11px] text-zinc-500">
-              Veja na prática como aparecem os popups no canto inferior direito antes de abrir ou encerrar um app.
+              Veja na prática os popups no canto inferior direito antes de abrir ou encerrar um app.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -399,7 +624,7 @@ export function SettingsView({
             Backup das Configurações
           </h2>
           <p className="text-xs text-zinc-500">
-            Exporte ou restaure suas regras e perfis em formato JSON.
+            Exporte ou restaure suas regras, perfis e gatilhos em formato JSON.
           </p>
         </div>
         <div className="flex items-center gap-2">

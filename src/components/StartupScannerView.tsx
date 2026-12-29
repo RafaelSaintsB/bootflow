@@ -1,21 +1,34 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   RefreshCw,
   ArrowRightCircle,
   CheckCircle2,
   Shield,
+  ShieldCheck,
+  ShieldAlert,
   Loader2,
   Power,
+  Search,
 } from "lucide-react";
 import { api } from "../api";
 import type { StartupEntry } from "../types";
 
+type StartupFilter =
+  | "all"
+  | "enabled"
+  | "disabled"
+  | "admin"
+  | "imported"
+  | "not_imported";
+
 interface StartupScannerViewProps {
+  isAdmin: boolean;
   onImportEntry: (entry: StartupEntry) => void;
   refreshSignal: number;
 }
 
 export function StartupScannerView({
+  isAdmin,
   onImportEntry,
   refreshSignal,
 }: StartupScannerViewProps) {
@@ -23,6 +36,8 @@ export function StartupScannerView({
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<StartupFilter>("all");
 
   const load = async () => {
     setLoading(true);
@@ -54,6 +69,53 @@ export function StartupScannerView({
     }
   };
 
+  const handleElevate = async () => {
+    setError(null);
+    try {
+      await api.restartAsAdmin();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const counts = useMemo(
+    () => ({
+      all: entries.length,
+      enabled: entries.filter((e) => e.enabled).length,
+      disabled: entries.filter((e) => !e.enabled).length,
+      admin: entries.filter((e) => e.requiresAdmin).length,
+      imported: entries.filter((e) => e.alreadyImported).length,
+      not_imported: entries.filter((e) => !e.alreadyImported).length,
+    }),
+    [entries]
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (filter === "enabled" && !e.enabled) return false;
+      if (filter === "disabled" && e.enabled) return false;
+      if (filter === "admin" && !e.requiresAdmin) return false;
+      if (filter === "imported" && !e.alreadyImported) return false;
+      if (filter === "not_imported" && e.alreadyImported) return false;
+      if (!q) return true;
+      return (
+        e.name.toLowerCase().includes(q) ||
+        e.command.toLowerCase().includes(q) ||
+        e.sourceLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [entries, search, filter]);
+
+  const filterPills: Array<{ id: StartupFilter; label: string; count: number }> = [
+    { id: "all", label: "Todos", count: counts.all },
+    { id: "enabled", label: "Ativos", count: counts.enabled },
+    { id: "disabled", label: "Desativados", count: counts.disabled },
+    { id: "admin", label: "Requer Admin", count: counts.admin },
+    { id: "imported", label: "No BootFlow", count: counts.imported },
+    { id: "not_imported", label: "Não importados", count: counts.not_imported },
+  ];
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -62,7 +124,7 @@ export function StartupScannerView({
             Startup Nativo do Windows
           </h1>
           <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Veja o que inicia automaticamente com o Windows, importe para o BootFlow e desative o nativo para evitar duplicação.
+            Veja o que inicia com o Windows, filtre por status ou permissão e migre o controle para o BootFlow.
           </p>
         </div>
 
@@ -82,11 +144,72 @@ export function StartupScannerView({
         </div>
       )}
 
-      <div className="rounded-2xl bg-indigo-500/5 border border-indigo-500/20 p-4 flex items-start gap-3">
-        <Shield className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
-        <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-          <strong>Desativação segura e reversível:</strong> para entradas do Registro (Usuário), o BootFlow usa o mesmo registro <code className="font-mono">StartupApproved</code> do Gerenciador de Tarefas do Windows. Para atalhos da pasta Inicializar, o arquivo é movido para uma pasta de backup e pode ser restaurado com um clique.
-        </p>
+      {/* Privilege Banner */}
+      {isAdmin ? (
+        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 flex items-center gap-3">
+          <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
+          <p className="text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed">
+            <strong>Executando como Administrador:</strong> acesso liberado para ativar e desativar também as entradas de sistema (<code className="font-mono">HKLM</code> e pasta Inicializar de todos os usuários).
+          </p>
+        </div>
+      ) : (
+        <div className="rounded-2xl bg-indigo-500/5 border border-indigo-500/25 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 flex-1 min-w-[260px]">
+            <Shield className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
+            <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
+              <strong>Modo Usuário Padrão:</strong> entradas do seu usuário já podem ser ativadas/desativadas com segurança. Para desbloquear entradas marcadas como <strong>Requer Admin</strong> (<code className="font-mono">HKLM</code> / Sistema), reinicie o BootFlow elevado.
+            </p>
+          </div>
+          <button
+            onClick={handleElevate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition cursor-pointer shrink-0"
+          >
+            <ShieldAlert className="w-4 h-4" />
+            Reiniciar como Administrador
+          </button>
+        </div>
+      )}
+
+      {/* Search & Filters */}
+      <div className="space-y-3">
+        <div className="relative">
+          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar por nome, executável, comando ou origem..."
+            className="w-full rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 pl-10 pr-4 py-2 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterPills.map((p) => {
+            const active = filter === p.id;
+            return (
+              <button
+                key={p.id}
+                onClick={() => setFilter(p.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                  active
+                    ? "bg-indigo-600 text-white shadow-sm"
+                    : "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-700"
+                }`}
+              >
+                <span>{p.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                    active
+                      ? "bg-white/20 text-white"
+                      : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400"
+                  }`}
+                >
+                  {p.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {loading ? (
@@ -94,15 +217,15 @@ export function StartupScannerView({
           <Loader2 className="w-5 h-5 animate-spin" />
           Escaneando Registro e pastas de inicialização do Windows...
         </div>
-      ) : entries.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <div className="rounded-2xl bg-white dark:bg-zinc-900/70 border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center">
           <p className="text-sm text-zinc-500">
-            Nenhuma entrada encontrada no Startup do Windows.
+            Nenhuma entrada encontrada com os filtros atuais.
           </p>
         </div>
       ) : (
         <div className="space-y-2.5">
-          {entries.map((entry) => (
+          {filtered.map((entry) => (
             <div
               key={entry.id}
               className={`rounded-2xl bg-white dark:bg-zinc-900/90 border p-4 flex flex-wrap items-center justify-between gap-4 transition ${
@@ -128,6 +251,18 @@ export function StartupScannerView({
                   >
                     {entry.enabled ? "Ativo no Windows" : "Desativado no Windows"}
                   </span>
+                  {entry.requiresAdmin && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        isAdmin
+                          ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                          : "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                      }`}
+                    >
+                      <ShieldAlert className="w-3 h-3" />
+                      {isAdmin ? "Admin liberado" : "Requer Admin"}
+                    </span>
+                  )}
                   {entry.alreadyImported && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
                       <CheckCircle2 className="w-3 h-3" />
@@ -159,7 +294,7 @@ export function StartupScannerView({
                   }`}
                   title={
                     !entry.canToggle
-                      ? "Entrada do sistema (requer Administrador / Gerenciador de Tarefas)"
+                      ? "Clique em 'Reiniciar como Administrador' acima para ativar/desativar este item do sistema"
                       : entry.enabled
                         ? "Desativar inicialização nativa no Windows"
                         : "Reativar inicialização nativa no Windows"

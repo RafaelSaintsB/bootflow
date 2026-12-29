@@ -6,9 +6,12 @@ import type {
   AppSnapshot,
   BrowserInfo,
   InstalledStartApp,
+  IsolationResult,
   MonitorInfo,
   PowerToysInfo,
+  ProcessTriggerRule,
   Profile,
+  RunningAppInfo,
   StartupEntry,
 } from "./types";
 
@@ -37,7 +40,20 @@ export const api = {
   toggleProfile: (profileId: string, enabled: boolean) =>
     invoke<AppSnapshot>("toggle_profile", { profileId, enabled }),
   runProfileNow: (profileId: string) => invoke<number>("run_profile_now", { profileId }),
+  activateIsolationProfile: (profileId: string) =>
+    invoke<IsolationResult>("activate_isolation_profile", { profileId }),
   closeProfileNow: (profileId: string) => invoke<number>("close_profile_now", { profileId }),
+
+  saveProcessTrigger: (trigger: ProcessTriggerRule) =>
+    invoke<AppSnapshot>("save_process_trigger", { trigger }),
+  deleteProcessTrigger: (triggerId: string) =>
+    invoke<AppSnapshot>("delete_process_trigger", { triggerId }),
+  toggleProcessTrigger: (triggerId: string, enabled: boolean) =>
+    invoke<AppSnapshot>("toggle_process_trigger", { triggerId, enabled }),
+  runCompanionNow: (triggerId: string, companionId: string) =>
+    invoke<string>("run_companion_now", { triggerId, companionId }),
+  closeCompanionNow: (triggerId: string, companionId: string) =>
+    invoke<string>("close_companion_now", { triggerId, companionId }),
 
   updateSettings: (settings: AppSettings) =>
     invoke<AppSnapshot>("update_settings", { settings }),
@@ -53,10 +69,12 @@ export const api = {
   triggerTestWarning: () => invoke<AppSnapshot>("trigger_test_warning"),
   triggerTestLaunchWarning: () => invoke<AppSnapshot>("trigger_test_launch_warning"),
 
+  restartAsAdmin: () => invoke<void>("restart_as_admin"),
   scanStartup: () => invoke<StartupEntry[]>("scan_startup"),
   toggleStartupEntry: (entryId: string, enabled: boolean) =>
     invoke<StartupEntry[]>("toggle_startup_entry", { entryId, enabled }),
 
+  listRunningUserApps: () => invoke<RunningAppInfo[]>("list_running_user_apps"),
   listStartApps: () => invoke<InstalledStartApp[]>("list_start_apps"),
   listBrowsers: () => invoke<BrowserInfo[]>("list_browsers"),
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
