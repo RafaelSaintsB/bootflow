@@ -4,6 +4,34 @@ Gerenciador inteligente de inicialização e rotinas de aplicativos para **Windo
 
 O **BootFlow** substitui o Startup simples do Windows por um gerenciador orientado a **rotinas, dias da semana e janelas de horário**, com fila de abertura sequencial, notificações interativas antes de abrir ou fechar apps, posicionamento multi-monitor e integração com **Microsoft PowerToys Workspaces**.
 
+![Painel da Rotina — BootFlow](docs/screenshots/dashboard.png)
+
+---
+
+## Screenshots
+
+### Regras & Fila Sequencial de Abertura
+Organize todos os apps por ordem de inicialização (`#1`, `#2`, `#3`...), perfil, posicionamento multi-monitor e auto-fechamento:
+
+![Regras e Aplicativos](docs/screenshots/rules.png)
+
+### Criação / Edição de Regra (Desktop, Store, Web Apps e PowerToys)
+Suporte nativo a `.exe`/`.lnk`, Microsoft Store (`Get-StartApps`), Sites/PWAs com perfis de navegador e PowerToys Workspaces, além de 4 modos de gatilho e modelos rápidos:
+
+![Editor de Regra](docs/screenshots/rule-modal.png)
+
+### Scanner do Startup Nativo do Windows
+Importe os programas que hoje iniciam com o Windows e desative o startup nativo de forma segura e reversível:
+
+![Startup Nativo do Windows](docs/screenshots/startup-scanner.png)
+
+### Notificações Flutuantes (Abertura & Encerramento)
+Popups discretos no canto inferior direito antes de abrir ou fechar um aplicativo, com opções para **Abrir agora**, **Adiar**, **Pular hoje** ou **Manter aberto**:
+
+<p align="center">
+  <img src="docs/screenshots/notifications.png" alt="Notificações flutuantes de abertura e encerramento" width="420" />
+</p>
+
 ---
 
 ## Principais Recursos
