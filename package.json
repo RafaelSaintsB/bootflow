@@ -1,7 +1,7 @@
 {
   "name": "bootflow",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Gerenciador inteligente de inicialização e rotinas de aplicativos para Windows",
   "type": "module",
   "scripts": {

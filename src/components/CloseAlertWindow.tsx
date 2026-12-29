@@ -5,7 +5,6 @@ import {
   AlarmClockPlus,
   ShieldCheck,
   XCircle,
-  Rocket,
   FastForward,
   Play,
 } from "lucide-react";
@@ -16,6 +15,7 @@ import {
   type PendingCloseWarning,
   type PendingLaunchNotification,
 } from "../types";
+import { BrandMark } from "./BrandMark";
 
 export function CloseAlertWindow() {
   const [warnings, setWarnings] = useState<PendingCloseWarning[]>([]);
@@ -68,25 +68,34 @@ export function CloseAlertWindow() {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 p-2.5 flex flex-col gap-2.5 border border-zinc-800/90">
-      <div className="flex items-center justify-between px-1">
-        <div className="flex items-center gap-2">
+    <div
+      className="min-h-screen w-full max-w-full overflow-x-hidden box-border p-2.5 flex flex-col gap-2"
+      style={{
+        backgroundColor: "var(--bf-canvas)",
+        color: "var(--bf-text)",
+        border: "1px solid var(--bf-border-strong)",
+      }}
+    >
+      <div className="flex items-center justify-between px-0.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <BrandMark size={20} className="shrink-0" />
           <span
-            className={`inline-flex h-2 w-2 rounded-full animate-pulse ${
-              launches.length > 0 ? "bg-indigo-400" : "bg-amber-400"
-            }`}
-          />
-          <span
-            className={`text-xs font-semibold tracking-wide uppercase ${
-              launches.length > 0 ? "text-indigo-400" : "text-amber-400"
-            }`}
+            className="text-xs font-semibold tracking-tight shrink-0"
+            style={{ color: "var(--bf-text)" }}
           >
-            BootFlow ·{" "}
+            BootFlow
+          </span>
+          <span
+            className="text-[11px] font-mono truncate"
+            style={{
+              color: launches.length > 0 ? "var(--bf-accent)" : "var(--bf-coral)",
+            }}
+          >
             {launches.length > 0 && warnings.length > 0
-              ? "Abertura e encerramento"
+              ? "Fila & Encerramento"
               : launches.length > 0
-                ? "Abrindo aplicativo"
-                : "Encerramento próximo"}
+                ? "Fila de Abertura"
+                : "Encerramento"}
           </span>
         </div>
       </div>
@@ -97,26 +106,40 @@ export function CloseAlertWindow() {
         return (
           <div
             key={`launch-${l.ruleId}`}
-            className="rounded-xl bg-zinc-900/95 border border-indigo-500/35 p-3 shadow-lg flex flex-col gap-2.5"
+            className="rounded-xl p-2.5 flex flex-col gap-2 min-w-0"
+            style={{
+              backgroundColor: "var(--bf-surface)",
+              border: "1px solid var(--bf-accent-border)",
+            }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <Rocket className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-                  <p className="text-sm font-semibold text-white truncate">
-                    {l.ruleName}
-                  </p>
-                </div>
-                <p className="text-xs text-zinc-400 truncate mt-0.5">
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <p
+                  className="text-xs font-semibold truncate"
+                  style={{ color: "var(--bf-text)" }}
+                >
+                  {l.ruleName}
+                </p>
+                <p
+                  className="text-[11px] truncate mt-0.5"
+                  style={{ color: "var(--bf-text-muted)" }}
+                >
                   {l.profileName ? `${l.profileName} · ` : ""}
                   {l.queueTotal > 1
-                    ? `Fila ${l.queuePosition} de ${l.queueTotal} · `
+                    ? `Fila ${l.queuePosition}/${l.queueTotal} · `
                     : ""}
                   {l.reason}
                 </p>
               </div>
-              <div className="flex items-center gap-1 rounded-lg bg-indigo-500/15 border border-indigo-500/35 px-2 py-1 text-indigo-300 font-mono text-xs font-semibold shrink-0">
-                <Clock className="w-3.5 h-3.5" />
+              <div
+                className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold tabular shrink-0"
+                style={{
+                  backgroundColor: "var(--bf-accent-soft)",
+                  border: "1px solid var(--bf-accent-border)",
+                  color: "var(--bf-accent)",
+                }}
+              >
+                <Clock className="w-3 h-3 shrink-0" />
                 {formatCountdown(l.remainingSecs)}
               </div>
             </div>
@@ -127,10 +150,10 @@ export function CloseAlertWindow() {
                 onClick={() =>
                   runAction(l.ruleId, () => api.launchQueuedNow(l.ruleId))
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-white transition cursor-pointer"
+                className="bf-btn-primary flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] truncate cursor-pointer disabled:opacity-50"
               >
-                <Play className="w-3.5 h-3.5" />
-                Abrir agora
+                <Play className="w-3 h-3 shrink-0" />
+                <span className="truncate">Abrir</span>
               </button>
               <button
                 disabled={disabled}
@@ -139,20 +162,25 @@ export function CloseAlertWindow() {
                     api.snoozeLaunch(l.ruleId, defaultSnooze)
                   )
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-zinc-200 transition cursor-pointer"
+                className="bf-btn-secondary flex items-center justify-center gap-1 px-1.5 py-1.5 text-[11px] truncate cursor-pointer disabled:opacity-50"
               >
-                <AlarmClockPlus className="w-3.5 h-3.5" />
-                +{defaultSnooze}m
+                <AlarmClockPlus className="w-3 h-3 shrink-0" />
+                <span>+{defaultSnooze}m</span>
               </button>
               <button
                 disabled={disabled}
                 onClick={() =>
                   runAction(l.ruleId, () => api.skipLaunchToday(l.ruleId))
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-rose-300 transition cursor-pointer"
+                className="flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-semibold truncate cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--bf-coral-soft)",
+                  border: "1px solid var(--bf-coral-border)",
+                  color: "var(--bf-coral)",
+                }}
               >
-                <FastForward className="w-3.5 h-3.5" />
-                Pular hoje
+                <FastForward className="w-3 h-3 shrink-0" />
+                <span className="truncate">Pular</span>
               </button>
             </div>
           </div>
@@ -165,25 +193,42 @@ export function CloseAlertWindow() {
         return (
           <div
             key={`close-${w.ruleId}`}
-            className="rounded-xl bg-zinc-900/95 border border-amber-500/30 p-3 shadow-lg flex flex-col gap-2.5"
+            className="rounded-xl p-2.5 flex flex-col gap-2 min-w-0"
+            style={{
+              backgroundColor: "var(--bf-surface)",
+              border: "1px solid var(--bf-coral-border)",
+            }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-white truncate">
+            <div className="flex items-start justify-between gap-2 min-w-0">
+              <div className="min-w-0 flex-1">
+                <p
+                  className="text-xs font-semibold truncate"
+                  style={{ color: "var(--bf-text)" }}
+                >
                   {w.ruleName}
                 </p>
-                <p className="text-xs text-zinc-400">
+                <p
+                  className="text-[11px] truncate"
+                  style={{ color: "var(--bf-text-muted)" }}
+                >
                   {w.profileName ? `${w.profileName} · ` : ""}
                   Fecha às {w.scheduledCloseAt}
                 </p>
               </div>
-              <div className="flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-500/30 px-2 py-1 text-amber-300 font-mono text-xs font-semibold shrink-0">
-                <Clock className="w-3.5 h-3.5" />
+              <div
+                className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px] font-bold tabular shrink-0"
+                style={{
+                  backgroundColor: "var(--bf-coral-soft)",
+                  border: "1px solid var(--bf-coral-border)",
+                  color: "var(--bf-coral)",
+                }}
+              >
+                <Clock className="w-3 h-3 shrink-0" />
                 {formatCountdown(w.remainingSecs)}
               </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 gap-1">
               <button
                 disabled={disabled}
                 onClick={() =>
@@ -191,18 +236,17 @@ export function CloseAlertWindow() {
                     api.snoozeClose(w.ruleId, defaultSnooze)
                   )
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-white transition cursor-pointer"
-                title={`Adiar encerramento em ${defaultSnooze} minutos`}
+                className="bf-btn-primary flex items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] cursor-pointer disabled:opacity-50"
               >
-                <AlarmClockPlus className="w-3.5 h-3.5" />
-                +{defaultSnooze}m
+                <AlarmClockPlus className="w-3 h-3 shrink-0" />
+                <span>+{defaultSnooze}m</span>
               </button>
               <button
                 disabled={disabled}
                 onClick={() =>
                   runAction(w.ruleId, () => api.snoozeClose(w.ruleId, 30))
                 }
-                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-zinc-200 transition cursor-pointer"
+                className="bf-btn-secondary px-1 py-1.5 text-[11px] cursor-pointer disabled:opacity-50"
               >
                 +30m
               </button>
@@ -211,22 +255,30 @@ export function CloseAlertWindow() {
                 onClick={() =>
                   runAction(w.ruleId, () => api.dismissCloseToday(w.ruleId))
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-emerald-300 transition cursor-pointer"
-                title="Manter aberto hoje"
+                className="flex items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--bf-mint-soft)",
+                  border: "1px solid var(--bf-mint-border)",
+                  color: "var(--bf-mint)",
+                }}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                Manter
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                <span className="truncate">Manter</span>
               </button>
               <button
                 disabled={disabled}
                 onClick={() =>
                   runAction(w.ruleId, () => api.closeRuleNow(w.ruleId))
                 }
-                className="flex items-center justify-center gap-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/30 disabled:opacity-50 px-2 py-1.5 text-[11px] font-medium text-rose-300 transition cursor-pointer"
-                title="Encerrar agora"
+                className="flex items-center justify-center gap-0.5 rounded-lg px-1 py-1.5 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: "var(--bf-coral-soft)",
+                  border: "1px solid var(--bf-coral-border)",
+                  color: "var(--bf-coral)",
+                }}
               >
-                <XCircle className="w-3.5 h-3.5" />
-                Fechar
+                <XCircle className="w-3 h-3 shrink-0" />
+                <span className="truncate">Fechar</span>
               </button>
             </div>
           </div>

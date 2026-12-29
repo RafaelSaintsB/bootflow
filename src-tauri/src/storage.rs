@@ -1,14 +1,47 @@
-use crate::models::{ActivityLogEntry, AppConfig, AppRule};
+use crate::models::{ActivityLogEntry, AppConfig, AppRule, ScheduleMode};
 use std::fs;
 use std::path::PathBuf;
 
 const MAX_LOG_ENTRIES: usize = 300;
 
-/// Guarantees strict continuous 1-based sequential ordering (1, 2, 3...) without gaps or duplicates.
+fn parse_time_minutes(hhmm: &str) -> Option<u16> {
+    let mut parts = hhmm.trim().split(':');
+    let h: u16 = parts.next()?.parse().ok()?;
+    let m: u16 = parts.next()?.parse().ok()?;
+    if h < 24 && m < 60 {
+        Some(h * 60 + m)
+    } else {
+        None
+    }
+}
+
+/// Canonical trigger-time slot key:
+/// - `(0, 0)`       => AlwaysOnStartup (always runs first on Windows boot)
+/// - `(1, minutes)` => TimeWindow / ExactTime grouped by earliest start_time (0..=1440)
+/// - `(2, 0)`       => ManualOnly (always after scheduled rules)
+/// Rules can only change relative launch_order among peers sharing the exact same trigger slot.
+pub fn trigger_slot_key(rule: &AppRule) -> (u8, u16) {
+    match rule.schedule_mode {
+        ScheduleMode::AlwaysOnStartup => (0, 0),
+        ScheduleMode::ManualOnly => (2, 0),
+        ScheduleMode::TimeWindow | ScheduleMode::ExactTime => {
+            let earliest = rule
+                .schedules
+                .iter()
+                .filter_map(|w| parse_time_minutes(&w.start_time))
+                .min()
+                .unwrap_or(1440);
+            (1, earliest)
+        }
+    }
+}
+
+/// Guarantees chronological trigger-time ordering first, then strict continuous 1..=N launch_order.
 pub fn normalize_launch_orders(rules: &mut Vec<AppRule>) {
     rules.sort_by(|a, b| {
-        a.launch_order
-            .cmp(&b.launch_order)
+        trigger_slot_key(a)
+            .cmp(&trigger_slot_key(b))
+            .then_with(|| a.launch_order.cmp(&b.launch_order))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     for (idx, rule) in rules.iter_mut().enumerate() {
@@ -16,14 +49,34 @@ pub fn normalize_launch_orders(rules: &mut Vec<AppRule>) {
     }
 }
 
-/// Moves a rule to `desired_order` (1-based) and re-numbers all rules continuously (1..=N).
+/// Moves a rule to `desired_order` (1-based) strictly clamped within its own trigger-time slot,
+/// then re-numbers all rules continuously (1..=N).
 pub fn reorder_rule_strict(rules: &mut Vec<AppRule>, rule_id: &str, desired_order: i32) {
     normalize_launch_orders(rules);
     let Some(cur_pos) = rules.iter().position(|r| r.id == rule_id) else {
         return;
     };
+    let slot = trigger_slot_key(&rules[cur_pos]);
+    let slot_start = rules
+        .iter()
+        .position(|r| trigger_slot_key(r) == slot)
+        .unwrap_or(cur_pos);
+    let slot_end = rules
+        .iter()
+        .rposition(|r| trigger_slot_key(r) == slot)
+        .unwrap_or(cur_pos);
+
+    if slot_start == slot_end {
+        return;
+    }
+
+    let desired_idx = (desired_order.max(1) - 1) as usize;
+    let target_idx = desired_idx.clamp(slot_start, slot_end);
+    if target_idx == cur_pos {
+        return;
+    }
+
     let rule = rules.remove(cur_pos);
-    let target_idx = ((desired_order.max(1) - 1) as usize).min(rules.len());
     rules.insert(target_idx, rule);
     for (idx, r) in rules.iter_mut().enumerate() {
         r.launch_order = (idx + 1) as i32;
@@ -74,9 +127,9 @@ pub fn load_config() -> AppConfig {
                 cfg.version = 2;
                 dirty = true;
             }
-            if cfg.version < 3 {
+            if cfg.version < 4 {
                 normalize_launch_orders(&mut cfg.rules);
-                cfg.version = 3;
+                cfg.version = 4;
                 dirty = true;
             }
             if dirty {
@@ -129,9 +182,9 @@ pub fn save_logs(logs: &[ActivityLogEntry]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{AppTarget, ScheduleMode};
+    use crate::models::{AppTarget, ScheduleMode, ScheduleWindow};
 
-    fn dummy_rule(id: &str, name: &str, order: i32) -> AppRule {
+    fn dummy_rule(id: &str, name: &str, order: i32, mode: ScheduleMode, start: Option<&str>) -> AppRule {
         AppRule {
             id: id.to_string(),
             name: name.to_string(),
@@ -143,8 +196,17 @@ mod tests {
                 working_dir: None,
                 process_name: None,
             },
-            schedule_mode: ScheduleMode::ManualOnly,
-            schedules: vec![],
+            schedule_mode: mode,
+            schedules: start
+                .map(|s| {
+                    vec![ScheduleWindow {
+                        id: format!("w-{id}"),
+                        days: vec![1, 2, 3, 4, 5],
+                        start_time: s.to_string(),
+                        end_time: None,
+                    }]
+                })
+                .unwrap_or_default(),
             launch_order: order,
             launch_on_boot_if_in_window: true,
             launch_delay_secs: 0,
@@ -164,9 +226,9 @@ mod tests {
     #[test]
     fn strict_ordering_removes_gaps_and_duplicates_and_shifts_adjacent() {
         let mut rules = vec![
-            dummy_rule("a", "Alpha", 10),
-            dummy_rule("b", "Beta", 10),
-            dummy_rule("c", "Gamma", 99),
+            dummy_rule("a", "Alpha", 10, ScheduleMode::ManualOnly, None),
+            dummy_rule("b", "Beta", 10, ScheduleMode::ManualOnly, None),
+            dummy_rule("c", "Gamma", 99, ScheduleMode::ManualOnly, None),
         ];
         normalize_launch_orders(&mut rules);
         assert_eq!(
@@ -174,11 +236,41 @@ mod tests {
             vec![("a", 1), ("b", 2), ("c", 3)]
         );
 
-        // Move "c" to position 1 -> shifts "a" to 2 and "b" to 3
+        // Move "c" to position 1 -> shifts "a" to 2 and "b" to 3 (same slot: ManualOnly)
         reorder_rule_strict(&mut rules, "c", 1);
         assert_eq!(
             rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
             vec![("c", 1), ("a", 2), ("b", 3)]
+        );
+    }
+
+    #[test]
+    fn time_slot_ordering_enforces_chronology_and_limits_reorder_to_same_time() {
+        let mut rules = vec![
+            dummy_rule("late", "Evening", 1, ScheduleMode::TimeWindow, Some("19:00")),
+            dummy_rule("m2", "Morning B", 2, ScheduleMode::TimeWindow, Some("08:00")),
+            dummy_rule("m1", "Morning A", 1, ScheduleMode::TimeWindow, Some("08:00")),
+            dummy_rule("boot", "Boot App", 9, ScheduleMode::AlwaysOnStartup, None),
+        ];
+
+        normalize_launch_orders(&mut rules);
+        assert_eq!(
+            rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
+            vec![("boot", 1), ("m1", 2), ("m2", 3), ("late", 4)]
+        );
+
+        // Attempting to move "late" (19:00) to position 1 is blocked (alone in 19:00 slot)
+        reorder_rule_strict(&mut rules, "late", 1);
+        assert_eq!(
+            rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
+            vec![("boot", 1), ("m1", 2), ("m2", 3), ("late", 4)]
+        );
+
+        // Moving "m2" (08:00) to position 1 clamps inside the 08:00 slot [2..=3] -> swaps ahead of "m1"
+        reorder_rule_strict(&mut rules, "m2", 1);
+        assert_eq!(
+            rules.iter().map(|r| (r.id.as_str(), r.launch_order)).collect::<Vec<_>>(),
+            vec![("boot", 1), ("m2", 2), ("m1", 3), ("late", 4)]
         );
     }
 }

@@ -117,69 +117,97 @@ export function StartupScannerView({
   ];
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="h-full overflow-y-auto p-6 space-y-5">
+      <div
+        className="flex flex-wrap items-center justify-between gap-4 pb-4"
+        style={{ borderBottom: "1px solid var(--bf-border)" }}
+      >
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
+          <h1
+            className="text-xl font-bold tracking-tight"
+            style={{ color: "var(--bf-text)" }}
+          >
             Startup Nativo do Windows
           </h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Veja o que inicia com o Windows, filtre por status ou permissão e migre o controle para o BootFlow.
+          <p className="text-xs mt-0.5" style={{ color: "var(--bf-text-muted)" }}>
+            Audite registros HKCU/HKLM e pastas Inicializar, desative itens lentos ou migre para a fila do BootFlow.
           </p>
         </div>
 
         <button
           onClick={load}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-zinc-700 transition cursor-pointer"
+          className="bf-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 text-xs cursor-pointer"
         >
-          <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           Reescanear
         </button>
       </div>
 
       {error && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-sm text-rose-500 dark:text-rose-300">
+        <div
+          className="rounded-lg px-4 py-2.5 text-xs font-medium"
+          style={{
+            backgroundColor: "var(--bf-coral-soft)",
+            border: "1px solid var(--bf-coral-border)",
+            color: "var(--bf-coral)",
+          }}
+        >
           {error}
         </div>
       )}
 
-      {/* Privilege Banner */}
+      {/* Privilege Strip */}
       {isAdmin ? (
-        <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 flex items-center gap-3">
-          <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
-          <p className="text-xs text-emerald-700 dark:text-emerald-300 leading-relaxed">
-            <strong>Executando como Administrador:</strong> acesso liberado para ativar e desativar também as entradas de sistema (<code className="font-mono">HKLM</code> e pasta Inicializar de todos os usuários).
+        <div
+          className="rounded-xl p-3.5 flex items-center gap-3"
+          style={{
+            backgroundColor: "var(--bf-mint-soft)",
+            border: "1px solid var(--bf-mint-border)",
+          }}
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: "var(--bf-mint)" }} />
+          <p className="text-xs" style={{ color: "var(--bf-text)" }}>
+            <strong>Modo Administrador ativo:</strong> controle liberado também para chaves de sistema (<code className="font-mono">HKLM</code>) e Startup global.
           </p>
         </div>
       ) : (
-        <div className="rounded-2xl bg-indigo-500/5 border border-indigo-500/25 p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3 flex-1 min-w-[260px]">
-            <Shield className="w-5 h-5 text-indigo-500 shrink-0 mt-0.5" />
-            <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
-              <strong>Modo Usuário Padrão:</strong> entradas do seu usuário já podem ser ativadas/desativadas com segurança. Para desbloquear entradas marcadas como <strong>Requer Admin</strong> (<code className="font-mono">HKLM</code> / Sistema), reinicie o BootFlow elevado.
+        <div
+          className="rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: "var(--bf-surface)",
+            border: "1px solid var(--bf-border-strong)",
+          }}
+        >
+          <div className="flex items-center gap-3 flex-1 min-w-[260px]">
+            <Shield className="w-4 h-4 shrink-0" style={{ color: "var(--bf-accent)" }} />
+            <p className="text-xs" style={{ color: "var(--bf-text-secondary)" }}>
+              <strong>Usuário padrão:</strong> entradas do seu usuário já podem ser alteradas. Para itens de sistema (<code className="font-mono">HKLM</code>), reinicie elevado.
             </p>
           </div>
           <button
             onClick={handleElevate}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition cursor-pointer shrink-0"
+            className="bf-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer shrink-0"
           >
-            <ShieldAlert className="w-4 h-4" />
+            <ShieldAlert className="w-3.5 h-3.5" />
             Reiniciar como Administrador
           </button>
         </div>
       )}
 
-      {/* Search & Filters */}
-      <div className="space-y-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+      {/* Search & Filter Strip */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search
+            className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+            style={{ color: "var(--bf-text-muted)" }}
+          />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Buscar por nome, executável, comando ou origem..."
-            className="w-full rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 pl-10 pr-4 py-2 text-sm text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            className="bf-input w-full pl-9 pr-3 py-2 text-xs"
           />
         </div>
 
@@ -190,20 +218,23 @@ export function StartupScannerView({
               <button
                 key={p.id}
                 onClick={() => setFilter(p.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer"
+                style={
                   active
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-zinc-400 dark:hover:border-zinc-700"
-                }`}
+                    ? {
+                        backgroundColor: "var(--bf-accent)",
+                        color: "var(--bf-accent-ink)",
+                        fontWeight: 700,
+                      }
+                    : {
+                        backgroundColor: "var(--bf-surface)",
+                        border: "1px solid var(--bf-border)",
+                        color: "var(--bf-text-secondary)",
+                      }
+                }
               >
                 <span>{p.label}</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
-                    active
-                      ? "bg-white/20 text-white"
-                      : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400"
-                  }`}
-                >
+                <span className="font-mono text-[10px] opacity-80 tabular">
                   {p.count}
                 </span>
               </button>
@@ -212,65 +243,101 @@ export function StartupScannerView({
         </div>
       </div>
 
+      {/* Ledger Table */}
       {loading ? (
-        <div className="flex items-center justify-center py-16 text-sm text-zinc-400 gap-2">
-          <Loader2 className="w-5 h-5 animate-spin" />
+        <div
+          className="flex items-center justify-center py-16 text-xs gap-2"
+          style={{ color: "var(--bf-text-muted)" }}
+        >
+          <Loader2 className="w-4 h-4 animate-spin" />
           Escaneando Registro e pastas de inicialização do Windows...
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl bg-white dark:bg-zinc-900/70 border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center">
-          <p className="text-sm text-zinc-500">
+        <div
+          className="rounded-xl p-10 text-center"
+          style={{
+            backgroundColor: "var(--bf-surface)",
+            border: "1px dashed var(--bf-border-strong)",
+          }}
+        >
+          <p className="text-xs" style={{ color: "var(--bf-text-muted)" }}>
             Nenhuma entrada encontrada com os filtros atuais.
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div
+          className="rounded-xl overflow-hidden divide-y"
+          style={{
+            backgroundColor: "var(--bf-surface)",
+            border: "1px solid var(--bf-border)",
+          }}
+        >
           {filtered.map((entry) => (
             <div
               key={entry.id}
-              className={`rounded-2xl bg-white dark:bg-zinc-900/90 border p-4 flex flex-wrap items-center justify-between gap-4 transition ${
-                entry.enabled
-                  ? "border-zinc-200 dark:border-zinc-800"
-                  : "border-zinc-200/60 dark:border-zinc-800/50 opacity-75"
-              }`}
+              className="px-4 py-3 flex flex-wrap items-center justify-between gap-4"
+              style={{
+                borderColor: "var(--bf-border)",
+                opacity: entry.enabled ? 1 : 0.65,
+              }}
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-zinc-900 dark:text-white truncate">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: entry.enabled
+                        ? "var(--bf-mint)"
+                        : "var(--bf-border-strong)",
+                    }}
+                  />
+                  <span
+                    className="text-sm font-semibold truncate"
+                    style={{ color: "var(--bf-text)" }}
+                  >
                     {entry.name}
-                  </h3>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
-                    {entry.sourceLabel}
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                      entry.enabled
-                        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                        : "bg-zinc-500/15 text-zinc-500 dark:text-zinc-400"
-                    }`}
+                    className="font-mono text-[10px] px-1.5 py-0.5 rounded"
+                    style={{
+                      backgroundColor: "var(--bf-field)",
+                      border: "1px solid var(--bf-border)",
+                      color: "var(--bf-text-muted)",
+                    }}
                   >
-                    {entry.enabled ? "Ativo no Windows" : "Desativado no Windows"}
+                    {entry.sourceLabel}
                   </span>
                   {entry.requiresAdmin && (
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                        isAdmin
-                          ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
-                          : "bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                      }`}
+                      className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded"
+                      style={{
+                        backgroundColor: isAdmin
+                          ? "var(--bf-mint-soft)"
+                          : "var(--bf-amber-soft)",
+                        color: isAdmin ? "var(--bf-mint)" : "var(--bf-amber)",
+                      }}
                     >
                       <ShieldAlert className="w-3 h-3" />
-                      {isAdmin ? "Admin liberado" : "Requer Admin"}
+                      {isAdmin ? "Admin OK" : "Requer Admin"}
                     </span>
                   )}
                   {entry.alreadyImported && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300">
+                    <span
+                      className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded"
+                      style={{
+                        backgroundColor: "var(--bf-accent-soft)",
+                        color: "var(--bf-accent)",
+                      }}
+                    >
                       <CheckCircle2 className="w-3 h-3" />
                       No BootFlow
                     </span>
                   )}
                 </div>
-                <p className="text-xs font-mono text-zinc-500 dark:text-zinc-400 truncate">
+                <p
+                  className="text-xs font-mono truncate pl-4"
+                  style={{ color: "var(--bf-text-muted)" }}
+                >
                   {entry.command}
                 </p>
               </div>
@@ -278,26 +345,35 @@ export function StartupScannerView({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => onImportEntry(entry)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
+                  className="bf-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
                 >
                   <ArrowRightCircle className="w-3.5 h-3.5" />
-                  {entry.alreadyImported ? "Criar outra regra" : "Migrar para BootFlow"}
+                  {entry.alreadyImported ? "Nova regra" : "Migrar"}
                 </button>
 
                 <button
                   disabled={!entry.canToggle || busyId === entry.id}
                   onClick={() => handleToggle(entry)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                  style={
                     entry.enabled
-                      ? "bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
-                      : "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
-                  }`}
+                      ? {
+                          backgroundColor: "var(--bf-coral-soft)",
+                          border: "1px solid var(--bf-coral-border)",
+                          color: "var(--bf-coral)",
+                        }
+                      : {
+                          backgroundColor: "var(--bf-mint-soft)",
+                          border: "1px solid var(--bf-mint-border)",
+                          color: "var(--bf-mint)",
+                        }
+                  }
                   title={
                     !entry.canToggle
-                      ? "Clique em 'Reiniciar como Administrador' acima para ativar/desativar este item do sistema"
+                      ? "Reinicie como Administrador para alterar este item"
                       : entry.enabled
-                        ? "Desativar inicialização nativa no Windows"
-                        : "Reativar inicialização nativa no Windows"
+                        ? "Desativar no Windows"
+                        : "Reativar no Windows"
                   }
                 >
                   <Power className="w-3.5 h-3.5" />

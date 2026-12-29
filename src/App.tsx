@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  LayoutDashboard,
-  Clock,
-  Layers,
+  PanelLeft,
+  PanelLeftOpen,
+  PanelLeftClose,
+  Cpu,
+  Gamepad2,
   HardDrive,
   History,
   Settings,
-  PauseCircle,
   Loader2,
-  Link2,
   ShieldCheck,
 } from "lucide-react";
 import { api } from "./api";
@@ -21,18 +21,17 @@ import type {
   Profile,
   StartupEntry,
 } from "./types";
-import { DashboardView } from "./components/DashboardView";
-import { RulesView } from "./components/RulesView";
-import { ProfilesView } from "./components/ProfilesView";
+import { BrandMark } from "./components/BrandMark";
+import { WorkbenchView } from "./components/WorkbenchView";
 import { CompanionsView } from "./components/CompanionsView";
+import { ProfilesView } from "./components/ProfilesView";
 import { StartupScannerView } from "./components/StartupScannerView";
 import { ActivityView } from "./components/ActivityView";
 import { SettingsView } from "./components/SettingsView";
-import { RuleModal } from "./components/RuleModal";
+import { makeEmptyRule } from "./components/RuleInspector";
 
 type NavTab =
-  | "dashboard"
-  | "rules"
+  | "workbench"
   | "companions"
   | "profiles"
   | "scanner"
@@ -40,23 +39,41 @@ type NavTab =
   | "settings";
 
 export default function App() {
-  const [tab, setTab] = useState<NavTab>("dashboard");
+  const [tab, setTab] = useState<NavTab>("workbench");
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [modalRule, setModalRule] = useState<AppRule | null | undefined>(
-    undefined
-  );
+  const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
+  const [draftNewRule, setDraftNewRule] = useState<AppRule | null>(null);
   const [migrationHint, setMigrationHint] = useState<{
     entryId: string;
     entryName: string;
   } | null>(null);
   const [scannerRefresh, setScannerRefresh] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [railExpanded, setRailExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("bootflow-rail-expanded") === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleRail = () => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("bootflow-rail-expanded", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 4000);
+    }, 3800);
   };
 
   useEffect(() => {
@@ -80,9 +97,12 @@ export default function App() {
 
   if (!snapshot) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-zinc-950 text-zinc-400 gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
-        <span className="text-sm">Carregando BootFlow...</span>
+      <div
+        className="h-screen w-screen flex items-center justify-center gap-2.5"
+        style={{ backgroundColor: "var(--bf-canvas)", color: "var(--bf-text-muted)" }}
+      >
+        <Loader2 className="w-4 h-4 animate-spin" style={{ color: "var(--bf-accent)" }} />
+        <span className="text-xs font-mono">Carregando BootFlow...</span>
       </div>
     );
   }
@@ -90,9 +110,12 @@ export default function App() {
   const nextLaunchOrder = snapshot.config.rules.length + 1;
   const defaultTemplate = snapshot.config.settings.defaultRuleTemplate;
 
-  const openNewRuleModal = () => {
+  const startNewRule = () => {
     setMigrationHint(null);
-    setModalRule(null);
+    setDraftNewRule(
+      makeEmptyRule(snapshot.config.profiles, defaultTemplate, nextLaunchOrder)
+    );
+    setTab("workbench");
   };
 
   const openImportFromStartup = (entry: StartupEntry) => {
@@ -143,98 +166,182 @@ export default function App() {
       onlyLaunchOncePerWindow: defaultTemplate.onlyLaunchOncePerWindow ?? true,
       notes: `Importado de ${entry.sourceLabel}`,
     };
+
     setMigrationHint(
       entry.canToggle && entry.enabled
         ? { entryId: entry.id, entryName: entry.name }
         : null
     );
-    setModalRule(prefilled);
+    setDraftNewRule(prefilled);
+    setTab("workbench");
   };
 
   const navItems: Array<{
     id: NavTab;
     label: string;
-    icon: typeof LayoutDashboard;
-    badge?: number;
+    icon: typeof PanelLeft;
+    count?: number;
   }> = [
-    { id: "dashboard", label: "Painel", icon: LayoutDashboard },
     {
-      id: "rules",
-      label: "Regras & Apps",
-      icon: Clock,
-      badge: snapshot.config.rules.length,
+      id: "workbench",
+      label: "Bancada & Fila",
+      icon: PanelLeft,
+      count: snapshot.config.rules.length,
     },
     {
       id: "companions",
       label: "Gatilhos por App",
-      icon: Link2,
-      badge: snapshot.config.processTriggers.length,
+      icon: Cpu,
+      count: snapshot.config.processTriggers.length,
     },
     {
       id: "profiles",
       label: "Perfis & Gamer",
-      icon: Layers,
-      badge: snapshot.config.profiles.length,
+      icon: Gamepad2,
+      count: snapshot.config.profiles.length,
     },
     { id: "scanner", label: "Startup Windows", icon: HardDrive },
-    { id: "activity", label: "Atividade", icon: History },
+    { id: "activity", label: "Histórico", icon: History },
     { id: "settings", label: "Configurações", icon: Settings },
   ];
 
   const isPausedAll = snapshot.config.settings.pauseAllMode;
   const isHoliday = snapshot.config.settings.holidayMode;
 
+  const engineLedColor = isPausedAll
+    ? "var(--bf-coral)"
+    : isHoliday
+      ? "var(--bf-amber)"
+      : "var(--bf-mint)";
+
+  const engineStatusLabel = isPausedAll
+    ? "Pausa Total ativa"
+    : isHoliday
+      ? "Modo Feriado (Trabalho pausado)"
+      : `Agendador ativo · fila ${snapshot.config.settings.launchGapSecs}s`;
+
   return (
-    <div className="h-screen w-screen flex bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 overflow-hidden">
-      {/* Sidebar */}
-      <aside className="w-60 shrink-0 border-r border-zinc-200 dark:border-zinc-800/90 bg-white dark:bg-zinc-950/90 flex flex-col justify-between p-4">
-        <div className="space-y-6">
-          {/* Brand */}
-          <div className="flex items-center gap-3 px-2 pt-1">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center text-white shadow-md shadow-indigo-500/20">
-              <Clock className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="text-sm font-bold tracking-tight text-zinc-900 dark:text-white truncate">
-                  BootFlow
-                </h1>
-                {snapshot.isAdmin && (
-                  <span
-                    className="text-emerald-500"
-                    title="Executando como Administrador"
+    <div
+      className="h-screen w-screen flex overflow-hidden"
+      style={{ backgroundColor: "var(--bf-canvas)", color: "var(--bf-text)" }}
+    >
+      {/* Expandable Anodized Sidebar Rail (56px collapsed <-> 212px expanded) */}
+      <aside
+        className={`${
+          railExpanded ? "w-[212px] px-2.5" : "w-14 items-center"
+        } shrink-0 py-3.5 flex flex-col justify-between select-none transition-[width] duration-150 ease-out overflow-hidden`}
+        style={{
+          backgroundColor: "var(--bf-rail)",
+          borderRight: "1px solid var(--bf-border)",
+        }}
+      >
+        <div className={`flex flex-col gap-4 ${railExpanded ? "w-full" : "items-center"}`}>
+          {/* Brand + Expand/Collapse Button */}
+          <div
+            className={`flex items-center ${
+              railExpanded ? "justify-between px-1" : "flex-col gap-2"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setTab("workbench")}
+              title="BootFlow — Bancada Tátil"
+              className="flex items-center gap-2.5 min-w-0 cursor-pointer transition hover:opacity-90"
+            >
+              <BrandMark size={32} className="shrink-0" />
+              {railExpanded && (
+                <div className="text-left min-w-0">
+                  <div
+                    className="text-sm font-bold tracking-tight truncate leading-tight"
+                    style={{ color: "var(--bf-text)" }}
                   >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-zinc-500 truncate">
-                Startup Inteligente
-              </p>
-            </div>
+                    BootFlow
+                  </div>
+                  <div
+                    className="text-[10px] font-mono truncate"
+                    style={{ color: "var(--bf-text-muted)" }}
+                  >
+                    Startup Engine
+                  </div>
+                </div>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleRail}
+              title={railExpanded ? "Recolher barra lateral" : "Expandir barra lateral"}
+              aria-label={railExpanded ? "Recolher barra lateral" : "Expandir barra lateral"}
+              className="bf-btn-ghost w-7 h-7 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              {railExpanded ? (
+                <PanelLeftClose className="w-4 h-4" />
+              ) : (
+                <PanelLeftOpen className="w-4 h-4" />
+              )}
+            </button>
           </div>
 
-          {/* Nav */}
-          <nav className="space-y-1">
-            {navItems.map(({ id, label, icon: Icon, badge }) => {
+          <nav
+            className={`flex flex-col gap-1 ${railExpanded ? "w-full" : "items-center"}`}
+            aria-label="Navegação principal"
+          >
+            {navItems.map(({ id, label, icon: Icon, count }) => {
               const active = tab === id;
               return (
                 <button
                   key={id}
+                  type="button"
                   onClick={() => setTab(id)}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
-                    active
-                      ? "bg-indigo-600/12 text-indigo-600 dark:text-indigo-300"
-                      : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-200"
+                  title={
+                    !railExpanded
+                      ? count !== undefined
+                        ? `${label} (${count})`
+                        : label
+                      : undefined
+                  }
+                  aria-label={label}
+                  className={`relative rounded-lg flex items-center transition cursor-pointer ${
+                    railExpanded
+                      ? "w-full px-2.5 py-2 justify-between gap-2"
+                      : "w-10 h-10 justify-center"
                   }`}
+                  style={
+                    active
+                      ? {
+                          backgroundColor: "var(--bf-elevated)",
+                          border: "1px solid var(--bf-accent-border)",
+                          color: "var(--bf-accent)",
+                        }
+                      : {
+                          backgroundColor: "transparent",
+                          border: "1px solid transparent",
+                          color: "var(--bf-text-muted)",
+                        }
+                  }
                 >
-                  <span className="flex items-center gap-2.5">
-                    <Icon className="w-4 h-4" />
-                    {label}
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-[18px] h-[18px] shrink-0" strokeWidth={1.85} />
+                    {railExpanded && (
+                      <span
+                        className="text-xs font-semibold truncate"
+                        style={{
+                          color: active ? "var(--bf-accent)" : "var(--bf-text-secondary)",
+                        }}
+                      >
+                        {label}
+                      </span>
+                    )}
                   </span>
-                  {badge !== undefined && badge > 0 && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-200/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300">
-                      {badge}
+                  {railExpanded && count !== undefined && (
+                    <span
+                      className="font-mono text-[10px] tabular px-1.5 py-0.5 rounded shrink-0"
+                      style={{
+                        backgroundColor: "var(--bf-canvas)",
+                        color: active ? "var(--bf-accent)" : "var(--bf-text-muted)",
+                      }}
+                    >
+                      {count}
                     </span>
                   )}
                 </button>
@@ -243,119 +350,109 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Bottom Status Pill */}
-        <div className="rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 p-3 space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                isPausedAll
-                  ? "bg-rose-500"
-                  : isHoliday
-                    ? "bg-amber-500"
-                    : "bg-emerald-500 animate-pulse"
-              }`}
-            />
-            <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-              {isPausedAll
-                ? "Pausa Total"
-                : isHoliday
-                  ? "Modo Feriado"
-                  : "Agendador Ativo"}
-            </span>
-          </div>
-          <p className="text-[11px] text-zinc-500">
-            {isPausedAll
-              ? "Todos os perfis pausados"
-              : isHoliday
-                ? "Perfis de Trabalho pausados"
-                : `Fila sequencial (${snapshot.config.settings.launchGapSecs}s)`}
-          </p>
-          {(isPausedAll || isHoliday) && (
+        {/* Bottom Hardware Status LEDs */}
+        <div
+          className={`flex ${
+            railExpanded ? "w-full flex-col gap-2" : "flex-col items-center gap-2.5"
+          }`}
+        >
+          {railExpanded ? (
             <button
-              onClick={async () => {
-                const snap = isPausedAll
-                  ? await api.togglePauseAllMode(false, null)
-                  : await api.toggleHolidayMode(false, null);
-                setSnapshot(snap);
+              type="button"
+              onClick={() => setTab("settings")}
+              className="w-full rounded-lg p-2.5 text-left flex items-center justify-between gap-2 cursor-pointer"
+              style={{
+                backgroundColor: "var(--bf-canvas)",
+                border: "1px solid var(--bf-border)",
               }}
-              className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
             >
-              <PauseCircle className="w-3.5 h-3.5" />
-              Retomar agora
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: engineLedColor }}
+                />
+                <span
+                  className="text-[11px] font-medium truncate"
+                  style={{ color: "var(--bf-text-secondary)" }}
+                >
+                  {isPausedAll
+                    ? "Pausa Total"
+                    : isHoliday
+                      ? "Modo Feriado"
+                      : "Agendador Ativo"}
+                </span>
+              </div>
+              {snapshot.isAdmin && (
+                <span title="Executando como Administrador" style={{ color: "var(--bf-mint)" }}>
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                </span>
+              )}
             </button>
+          ) : (
+            <>
+              {snapshot.isAdmin && (
+                <div
+                  title="Executando como Administrador"
+                  className="p-1"
+                  style={{ color: "var(--bf-mint)" }}
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setTab("settings")}
+                title={engineStatusLabel}
+                aria-label={engineStatusLabel}
+                className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+                style={{
+                  backgroundColor: "var(--bf-canvas)",
+                  border: "1px solid var(--bf-border)",
+                }}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full"
+                  style={{ backgroundColor: engineLedColor }}
+                />
+              </button>
+            </>
           )}
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto p-6 lg:p-8">
-        {tab === "dashboard" && (
-          <DashboardView
+      {/* Primary Workspace */}
+      <main className="flex-1 min-w-0 h-full overflow-hidden">
+        {tab === "workbench" && (
+          <WorkbenchView
             snapshot={snapshot}
-            onNewRule={openNewRuleModal}
-            onRunRule={async (id) => {
-              try {
-                const msg = await api.runRuleNow(id);
-                showToast(msg);
-              } catch (e) {
-                showToast(`Erro: ${String(e)}`);
-              }
-            }}
-            onCloseRule={async (id) => {
-              try {
-                const msg = await api.closeRuleNow(id);
-                showToast(msg);
-              } catch (e) {
-                showToast(`Erro: ${String(e)}`);
-              }
-            }}
-            onToggleHoliday={async () => {
-              const snap = await api.toggleHolidayMode(!isHoliday, null);
-              setSnapshot(snap);
-            }}
-            onTogglePauseAll={async () => {
-              const snap = await api.togglePauseAllMode(!isPausedAll, null);
-              setSnapshot(snap);
-            }}
-            onSnooze={async (ruleId, mins) => {
-              const snap = await api.snoozeClose(ruleId, mins);
-              setSnapshot(snap);
-              showToast(`Encerramento adiado em +${mins} minutos`);
-            }}
-            onDismissClose={async (ruleId) => {
-              const snap = await api.dismissCloseToday(ruleId);
-              setSnapshot(snap);
-              showToast("Aplicativo mantido aberto para esta janela");
-            }}
-            onLaunchQueuedNow={async (ruleId) => {
-              const snap = await api.launchQueuedNow(ruleId);
-              setSnapshot(snap);
-            }}
-            onSnoozeLaunch={async (ruleId, mins) => {
-              const snap = await api.snoozeLaunch(ruleId, mins);
-              setSnapshot(snap);
-              showToast(`Abertura adiada em +${mins} minutos`);
-            }}
-            onSkipLaunchToday={async (ruleId) => {
-              const snap = await api.skipLaunchToday(ruleId);
-              setSnapshot(snap);
-              showToast("Abertura pulada para este turno");
-            }}
-            onGoToScanner={() => setTab("scanner")}
-          />
-        )}
-
-        {tab === "rules" && (
-          <RulesView
-            snapshot={snapshot}
-            onNewRule={openNewRuleModal}
-            onEditRule={(rule) => {
+            selectedRuleId={selectedRuleId}
+            draftNewRule={draftNewRule}
+            migrationHint={migrationHint}
+            onSelectRule={setSelectedRuleId}
+            onStartNewRule={startNewRule}
+            onCancelNewRule={() => {
+              setDraftNewRule(null);
               setMigrationHint(null);
-              setModalRule(rule);
+            }}
+            onSaveRule={async (rule) => {
+              const prevIds = new Set(snapshot.config.rules.map((r) => r.id));
+              const snap = await api.saveRule(rule);
+              setSnapshot(snap);
+              setDraftNewRule(null);
+              setMigrationHint(null);
+              setScannerRefresh((n) => n + 1);
+              if (rule.id) {
+                setSelectedRuleId(rule.id);
+              } else {
+                const created = snap.config.rules.find((r) => !prevIds.has(r.id));
+                if (created) setSelectedRuleId(created.id);
+              }
+              showToast(`Regra "${rule.name}" salva`);
             }}
             onDeleteRule={async (id) => {
               const snap = await api.deleteRule(id);
               setSnapshot(snap);
+              setSelectedRuleId(snap.config.rules[0]?.id ?? null);
               showToast("Regra removida e ordem ajustada");
             }}
             onToggleRule={async (id, enabled) => {
@@ -381,6 +478,52 @@ export default function App() {
               } catch (e) {
                 showToast(`Erro: ${String(e)}`);
               }
+            }}
+            onToggleHoliday={async () => {
+              const snap = await api.toggleHolidayMode(!isHoliday, null);
+              setSnapshot(snap);
+            }}
+            onTogglePauseAll={async () => {
+              const snap = await api.togglePauseAllMode(!isPausedAll, null);
+              setSnapshot(snap);
+            }}
+            onActivateIsolation={async (id) => {
+              const res = await api.activateIsolationProfile(id);
+              showToast(
+                res.closedApps.length > 0
+                  ? `Isolamento: ${res.closedApps.length} encerrado(s), ${res.keptCount} mantido(s)`
+                  : `Isolamento ativo (${res.keptCount} mantido(s))`
+              );
+            }}
+            onSnoozeClose={async (ruleId, mins) => {
+              const snap = await api.snoozeClose(ruleId, mins);
+              setSnapshot(snap);
+              showToast(`Encerramento adiado em +${mins} min`);
+            }}
+            onDismissClose={async (ruleId) => {
+              const snap = await api.dismissCloseToday(ruleId);
+              setSnapshot(snap);
+              showToast("Aplicativo mantido aberto nesta janela");
+            }}
+            onLaunchQueuedNow={async (ruleId) => {
+              const snap = await api.launchQueuedNow(ruleId);
+              setSnapshot(snap);
+            }}
+            onSnoozeLaunch={async (ruleId, mins) => {
+              const snap = await api.snoozeLaunch(ruleId, mins);
+              setSnapshot(snap);
+              showToast(`Abertura adiada em +${mins} min`);
+            }}
+            onSkipLaunchToday={async (ruleId) => {
+              const snap = await api.skipLaunchToday(ruleId);
+              setSnapshot(snap);
+              showToast("Abertura pulada neste turno");
+            }}
+            onGoToScanner={() => setTab("scanner")}
+            onGoToCompanions={() => setTab("companions")}
+            onAfterMigrateDisable={async (entryId) => {
+              await api.toggleStartupEntry(entryId, false);
+              setScannerRefresh((n) => n + 1);
             }}
           />
         )}
@@ -440,23 +583,19 @@ export default function App() {
             }}
             onRunProfile={async (id) => {
               const count = await api.runProfileNow(id);
-              showToast(
-                `${count} aplicativo(s) adicionado(s) à fila de abertura`
-              );
+              showToast(`${count} aplicativo(s) na fila de abertura`);
             }}
             onActivateIsolation={async (id) => {
               const res = await api.activateIsolationProfile(id);
               showToast(
                 res.closedApps.length > 0
-                  ? `Isolamento ativado: ${res.closedApps.length} app(s) encerrado(s), ${res.keptCount} mantido(s)`
-                  : `Isolamento ativado (${res.keptCount} mantido(s), nenhum externo aberto)`
+                  ? `Isolamento ativado: ${res.closedApps.length} encerrado(s), ${res.keptCount} mantido(s)`
+                  : `Isolamento ativado (${res.keptCount} mantido(s))`
               );
             }}
             onCloseProfile={async (id) => {
               const count = await api.closeProfileNow(id);
-              showToast(
-                `Sinal de encerramento enviado para ${count} aplicativo(s)`
-              );
+              showToast(`Sinal de encerramento enviado para ${count} app(s)`);
             }}
           />
         )}
@@ -511,34 +650,16 @@ export default function App() {
         )}
       </main>
 
-      {/* Rule Modal */}
-      {modalRule !== undefined && (
-        <RuleModal
-          initialRule={modalRule}
-          profiles={snapshot.config.profiles}
-          defaultTemplate={defaultTemplate}
-          nextLaunchOrder={nextLaunchOrder}
-          onClose={() => {
-            setModalRule(undefined);
-            setMigrationHint(null);
-          }}
-          onSave={async (rule) => {
-            const snap = await api.saveRule(rule);
-            setSnapshot(snap);
-            setScannerRefresh((n) => n + 1);
-            showToast(`Regra "${rule.name}" salva com sucesso`);
-          }}
-          migrationHint={migrationHint}
-          onAfterMigrateDisable={async (entryId) => {
-            await api.toggleStartupEntry(entryId, false);
-            setScannerRefresh((n) => n + 1);
-          }}
-        />
-      )}
-
-      {/* Toast */}
+      {/* Tactile Toast */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-zinc-900 dark:bg-zinc-800 border border-zinc-700 text-zinc-100 px-4 py-2.5 text-xs font-medium shadow-xl">
+        <div
+          className="fixed bottom-4 right-4 z-50 rounded-lg px-3.5 py-2 text-xs font-medium shadow-lg"
+          style={{
+            backgroundColor: "var(--bf-elevated)",
+            border: "1px solid var(--bf-accent-border)",
+            color: "var(--bf-text)",
+          }}
+        >
           {toast}
         </div>
       )}

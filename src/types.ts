@@ -345,3 +345,49 @@ export function formatCountdown(secs: number): string {
   const s = clamped % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
+
+export interface TriggerSlotInfo {
+  key: string;
+  groupRank: number;
+  minutes: number;
+  label: string;
+}
+
+export function getRuleTriggerSlot(rule: AppRule): TriggerSlotInfo {
+  if (rule.scheduleMode === "alwaysOnStartup") {
+    return {
+      key: "boot",
+      groupRank: 0,
+      minutes: 0,
+      label: "Ao iniciar",
+    };
+  }
+  if (rule.scheduleMode === "manualOnly") {
+    return {
+      key: "manual",
+      groupRank: 2,
+      minutes: 0,
+      label: "Manual",
+    };
+  }
+  let bestMins = 1440;
+  let bestStr = "24:00";
+  for (const w of rule.schedules) {
+    const [hStr, mStr] = (w.startTime || "").trim().split(":");
+    const h = Number(hStr);
+    const m = Number(mStr);
+    if (!Number.isNaN(h) && !Number.isNaN(m) && h >= 0 && h < 24 && m >= 0 && m < 60) {
+      const total = h * 60 + m;
+      if (total < bestMins) {
+        bestMins = total;
+        bestStr = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+      }
+    }
+  }
+  return {
+    key: `time:${bestStr}`,
+    groupRank: 1,
+    minutes: bestMins,
+    label: bestMins < 1440 ? bestStr : "Sem horário",
+  };
+}

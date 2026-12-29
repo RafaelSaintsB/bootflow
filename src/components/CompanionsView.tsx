@@ -2,16 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Plus,
   Cpu,
-  Pencil,
   Trash2,
-  X,
   FolderOpen,
   Play,
   Square,
   RefreshCw,
-  Clock,
   Terminal,
-  Link2,
+  Save,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -72,7 +70,15 @@ export function CompanionsView({
   onRunCompanion,
   onCloseCompanion,
 }: CompanionsViewProps) {
-  const [editing, setEditing] = useState<ProcessTriggerRule | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    snapshot.config.processTriggers[0]?.id ?? null
+  );
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [draft, setDraft] = useState<ProcessTriggerRule | null>(() =>
+    snapshot.config.processTriggers[0]
+      ? structuredClone(snapshot.config.processTriggers[0])
+      : null
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
@@ -84,11 +90,21 @@ export function CompanionsView({
     return m;
   }, [snapshot.processTriggerStatuses]);
 
-  const profileMap = useMemo(() => {
-    const m = new Map<string, (typeof snapshot.config.profiles)[number]>();
-    for (const p of snapshot.config.profiles) m.set(p.id, p);
-    return m;
-  }, [snapshot.config.profiles]);
+  // Keep draft synced when selecting another trigger
+  useEffect(() => {
+    if (creatingNew) return;
+    const found =
+      snapshot.config.processTriggers.find((t) => t.id === selectedId) ??
+      snapshot.config.processTriggers[0] ??
+      null;
+    if (found) {
+      setSelectedId(found.id);
+      setDraft(structuredClone(found));
+    } else {
+      setDraft(null);
+    }
+    setError(null);
+  }, [selectedId, creatingNew, snapshot.config.processTriggers.length]);
 
   useEffect(() => {
     if (showRunningPicker) {
@@ -96,14 +112,21 @@ export function CompanionsView({
     }
   }, [showRunningPicker]);
 
+  const startNew = () => {
+    setCreatingNew(true);
+    setError(null);
+    setShowRunningPicker(false);
+    setDraft(makeEmptyTrigger(snapshot.config.profiles[0]?.id ?? null));
+  };
+
   const handleBrowseTriggerExe = async () => {
     const picked = await api.pickExecutableFile();
-    if (!picked || !editing) return;
+    if (!picked || !draft) return;
     const base = picked.split(/[/\\]/).pop() ?? "";
     const cleanName = base.replace(/\.(exe|lnk)$/i, "");
-    setEditing({
-      ...editing,
-      name: editing.name.trim() ? editing.name : `Auxiliares de ${cleanName}`,
+    setDraft({
+      ...draft,
+      name: draft.name.trim() ? draft.name : `Auxiliares de ${cleanName}`,
       triggerProcessName: base,
       triggerExecutablePath: picked,
     });
@@ -111,12 +134,12 @@ export function CompanionsView({
 
   const handleBrowseCompanionExe = async (idx: number) => {
     const picked = await api.pickExecutableFile();
-    if (!picked || !editing) return;
+    if (!picked || !draft) return;
     const base = picked.split(/[/\\]/).pop() ?? "";
     const cleanName = base.replace(/\.(exe|lnk|bat|cmd)$/i, "");
-    setEditing({
-      ...editing,
-      companions: editing.companions.map((c, i) => {
+    setDraft({
+      ...draft,
+      companions: draft.companions.map((c, i) => {
         if (i !== idx) return c;
         return {
           ...c,
@@ -134,10 +157,10 @@ export function CompanionsView({
   };
 
   const updateCompanion = (idx: number, patch: Partial<CompanionApp>) => {
-    if (!editing) return;
-    setEditing({
-      ...editing,
-      companions: editing.companions.map((c, i) =>
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      companions: draft.companions.map((c, i) =>
         i === idx ? { ...c, ...patch } : c
       ),
     });
@@ -145,24 +168,24 @@ export function CompanionsView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing) return;
+    if (!draft) return;
     setError(null);
 
-    if (!editing.name.trim()) {
-      setError("Informe um nome para este grupo de gatilho.");
+    if (!draft.name.trim()) {
+      setError("Informe um nome para este gatilho.");
       return;
     }
-    if (!editing.triggerProcessName.trim()) {
-      setError("Informe ou selecione o .exe do programa principal (gatilho).");
+    if (!draft.triggerProcessName.trim()) {
+      setError("Informe ou selecione o .exe do programa principal.");
       return;
     }
-    if (editing.companions.length === 0) {
+    if (draft.companions.length === 0) {
       setError("Adicione pelo menos um programa auxiliar.");
       return;
     }
-    for (const c of editing.companions) {
+    for (const c of draft.companions) {
       if (!c.name.trim()) {
-        setError("Informe o nome de todos os programas auxiliares.");
+        setError("Informe o nome de todos os auxiliares.");
         return;
       }
       if (c.target.kind === "desktop" && !c.target.path.trim()) {
@@ -173,8 +196,8 @@ export function CompanionsView({
 
     setSaving(true);
     try {
-      await onSaveTrigger(editing);
-      setEditing(null);
+      await onSaveTrigger(draft);
+      setCreatingNew(false);
       setShowRunningPicker(false);
     } catch (err) {
       setError(String(err));
@@ -184,255 +207,209 @@ export function CompanionsView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
-            Gatilhos por App (Companheiros)
-          </h1>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400">
-            Detecte quando um jogo ou programa principal abre e inicie/encerre automaticamente seus aplicativos auxiliares com argumentos e atrasos personalizados.
-          </p>
-        </div>
-
-        <button
-          onClick={() => {
-            setError(null);
-            setEditing(
-              makeEmptyTrigger(snapshot.config.profiles[0]?.id ?? null)
-            );
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition cursor-pointer"
+    <div className="flex h-full w-full min-w-0 overflow-hidden">
+      {/* Master Pane */}
+      <section
+        className="w-[340px] xl:w-[375px] shrink-0 flex flex-col h-full min-h-0"
+        style={{
+          backgroundColor: "var(--bf-pane)",
+          borderRight: "1px solid var(--bf-border)",
+        }}
+      >
+        <div
+          className="px-4 py-3.5 flex items-center justify-between gap-2 shrink-0"
+          style={{ borderBottom: "1px solid var(--bf-border)" }}
         >
-          <Plus className="w-4 h-4" />
-          Novo Gatilho por App
-        </button>
-      </div>
-
-      {snapshot.config.processTriggers.length === 0 ? (
-        <div className="rounded-2xl bg-white dark:bg-zinc-900/80 border border-dashed border-zinc-300 dark:border-zinc-800 p-10 text-center space-y-3">
-          <div className="mx-auto w-12 h-12 rounded-2xl bg-indigo-500/15 text-indigo-500 flex items-center justify-center">
-            <Link2 className="w-6 h-6" />
+          <div className="min-w-0">
+            <h1
+              className="text-sm font-bold tracking-tight truncate"
+              style={{ color: "var(--bf-text)" }}
+            >
+              Gatilhos por Processo
+            </h1>
+            <p className="text-[11px] truncate" style={{ color: "var(--bf-text-muted)" }}>
+              Abre e fecha auxiliares com o app principal
+            </p>
           </div>
-          <h3 className="text-base font-semibold text-zinc-900 dark:text-white">
-            Automatize programas auxiliares de jogos e ferramentas
-          </h3>
-          <p className="text-sm text-zinc-500 dark:text-zinc-400 max-w-lg mx-auto">
-            Exemplo: ao detectar <code className="font-mono">cs2.exe</code> rodando, abrir automaticamente o Discord (após 5s) e um overlay/tracker (com argumentos customizados) — e encerrá-los automaticamente 10s depois de fechar o jogo.
-          </p>
           <button
-            onClick={() =>
-              setEditing(
-                makeEmptyTrigger(snapshot.config.profiles[0]?.id ?? null)
-              )
-            }
-            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold cursor-pointer"
+            type="button"
+            onClick={startNew}
+            className="bf-btn-primary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs cursor-pointer shrink-0"
           >
-            Criar Primeiro Gatilho
+            <Plus className="w-3.5 h-3.5" />
+            Novo
           </button>
         </div>
-      ) : (
-        <div className="space-y-4">
-          {snapshot.config.processTriggers.map((trig) => {
-            const st = statusMap.get(trig.id);
-            const prof = trig.profileId ? profileMap.get(trig.profileId) : null;
-            return (
-              <div
-                key={trig.id}
-                className={`rounded-2xl bg-white dark:bg-zinc-900/90 border p-5 space-y-4 transition ${
-                  st?.triggerIsRunning
-                    ? "border-emerald-500/40"
-                    : "border-zinc-200 dark:border-zinc-800"
-                } ${!trig.enabled ? "opacity-65" : ""}`}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div
-                      className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
-                      style={{ backgroundColor: prof?.color ?? "#6366f1" }}
-                    >
-                      <Cpu className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold text-zinc-900 dark:text-white">
-                          {trig.name}
-                        </h3>
-                        <span className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-indigo-500">
-                          Quando rodar: {trig.triggerProcessName}
-                        </span>
-                        {st?.triggerIsRunning ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                            ● Principal rodando
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-500/15 text-zinc-500">
-                            Aguardando processo
-                          </span>
-                        )}
-                      </div>
-                      {st?.pendingLabel && (
-                        <p className="text-xs text-indigo-500 font-medium mt-1">
-                          {st.pendingLabel}
-                        </p>
-                      )}
-                    </div>
-                  </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => onToggleTrigger(trig.id, !trig.enabled)}
-                      className={`relative w-10 h-6 rounded-full transition cursor-pointer mr-1 ${
-                        trig.enabled
-                          ? "bg-indigo-600"
-                          : "bg-zinc-300 dark:bg-zinc-700"
-                      }`}
-                    >
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+          {snapshot.config.processTriggers.length === 0 ? (
+            <div
+              className="rounded-lg p-6 text-center space-y-2"
+              style={{
+                backgroundColor: "var(--bf-canvas)",
+                border: "1px dashed var(--bf-border-strong)",
+              }}
+            >
+              <p className="text-xs" style={{ color: "var(--bf-text-muted)" }}>
+                Nenhum gatilho configurado. Crie um para abrir Discord, OBS ou trackers ao iniciar um jogo.
+              </p>
+            </div>
+          ) : (
+            snapshot.config.processTriggers.map((trig) => {
+              const st = statusMap.get(trig.id);
+              const isSelected = !creatingNew && selectedId === trig.id;
+              return (
+                <div
+                  key={trig.id}
+                  onClick={() => {
+                    setCreatingNew(false);
+                    setSelectedId(trig.id);
+                  }}
+                  className="rounded-lg p-3 transition cursor-pointer flex items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: isSelected
+                      ? "var(--bf-elevated)"
+                      : "var(--bf-canvas)",
+                    border: `1px solid ${
+                      isSelected ? "var(--bf-accent-border)" : "var(--bf-border)"
+                    }`,
+                    opacity: trig.enabled ? 1 : 0.55,
+                  }}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
                       <span
-                        className={`block w-4 h-4 rounded-full bg-white shadow transform transition ${
-                          trig.enabled ? "translate-x-5" : "translate-x-1"
-                        }`}
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: st?.triggerIsRunning
+                            ? "var(--bf-mint)"
+                            : "var(--bf-border-strong)",
+                        }}
                       />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setError(null);
-                        setEditing(structuredClone(trig));
-                      }}
-                      className="p-2 rounded-lg text-zinc-500 hover:text-indigo-500 hover:bg-indigo-500/10 cursor-pointer"
-                      title="Editar gatilho"
+                      <span
+                        className="text-xs font-semibold truncate"
+                        style={{ color: "var(--bf-text)" }}
+                      >
+                        {trig.name}
+                      </span>
+                    </div>
+                    <p
+                      className="font-mono text-[11px] truncate mt-0.5"
+                      style={{ color: "var(--bf-accent)" }}
                     >
-                      <Pencil className="w-4 h-4" />
-                    </button>
+                      {trig.triggerProcessName} → {trig.companions.length} aux.
+                    </p>
+                    {st?.pendingLabel && (
+                      <p
+                        className="text-[10px] truncate mt-0.5"
+                        style={{ color: "var(--bf-mint)" }}
+                      >
+                        {st.pendingLabel}
+                      </p>
+                    )}
+                  </div>
+
+                  <div onClick={(e) => e.stopPropagation()}>
                     <button
-                      onClick={() => onDeleteTrigger(trig.id)}
-                      className="p-2 rounded-lg text-zinc-500 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                      title="Excluir gatilho"
+                      type="button"
+                      role="switch"
+                      aria-checked={trig.enabled}
+                      data-checked={trig.enabled}
+                      onClick={() => onToggleTrigger(trig.id, !trig.enabled)}
+                      className="bf-switch scale-[0.82]"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <span className="bf-switch-thumb" />
                     </button>
                   </div>
                 </div>
-
-                {/* Companion Apps List */}
-                <div className="space-y-2 pl-2 border-l-2 border-indigo-500/30">
-                  {trig.companions.map((comp) => (
-                    <div
-                      key={comp.id}
-                      className="rounded-xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200 dark:border-zinc-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
-                            {comp.name}
-                          </span>
-                          {comp.autoLaunch && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 text-[10px] font-medium">
-                              <Clock className="w-3 h-3" />
-                              Abre (+{comp.launchDelaySecs}s)
-                            </span>
-                          )}
-                          {comp.autoCloseOnExit && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-300 text-[10px] font-medium">
-                              Fecha ao sair (+{comp.closeDelaySecs}s)
-                            </span>
-                          )}
-                        </div>
-                        {comp.target.kind === "desktop" && (
-                          <p className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
-                            {comp.target.path}
-                            {comp.target.args ? ` ${comp.target.args}` : ""}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          onClick={() => onRunCompanion(trig.id, comp.id)}
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-emerald-500 hover:bg-emerald-500/10 cursor-pointer"
-                          title="Testar abertura agora"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => onCloseCompanion(trig.id, comp.id)}
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                          title="Encerrar agora"
-                        >
-                          <Square className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
-      )}
+      </section>
 
-      {/* Create / Edit Process Trigger Modal */}
-      {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-800">
-              <div>
-                <h2 className="text-lg font-semibold text-zinc-900 dark:text-white">
-                  {editing.id
-                    ? "Editar Gatilho por App"
-                    : "Novo Gatilho por App (Companheiros)"}
-                </h2>
-                <p className="text-xs text-zinc-500">
-                  Escolha o executável principal (ex: jogo) e configure os auxiliares que abrem e fecham junto com ele.
+      {/* Right Live Inspector */}
+      <section className="flex-1 min-w-0 h-full overflow-hidden flex flex-col">
+        {draft ? (
+          <form onSubmit={handleSave} className="flex flex-col h-full min-h-0">
+            <div
+              className="px-6 py-4 flex items-center justify-between gap-3 shrink-0"
+              style={{ borderBottom: "1px solid var(--bf-border)" }}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Cpu className="w-4 h-4 shrink-0" style={{ color: "var(--bf-accent)" }} />
+                  <h2
+                    className="text-lg font-semibold tracking-tight truncate"
+                    style={{ color: "var(--bf-text)" }}
+                  >
+                    {draft.name.trim() || "Novo Gatilho por App"}
+                  </h2>
+                </div>
+                <p
+                  className="text-xs font-mono truncate mt-0.5"
+                  style={{ color: "var(--bf-text-muted)" }}
+                >
+                  {draft.triggerProcessName
+                    ? `Monitorando ${draft.triggerProcessName}`
+                    : "Escolha o processo principal para monitorar"}
                 </p>
               </div>
-              <button
-                onClick={() => setEditing(null)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              {creatingNew && (
+                <button
+                  type="button"
+                  onClick={() => setCreatingNew(false)}
+                  className="bf-btn-ghost p-1.5 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
-            <form
-              onSubmit={handleSave}
-              className="overflow-y-auto px-6 py-5 space-y-5"
-            >
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
               {error && (
-                <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-sm text-rose-500 dark:text-rose-300">
+                <div
+                  className="rounded-lg px-3.5 py-2.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--bf-coral-soft)",
+                    border: "1px solid var(--bf-coral-border)",
+                    color: "var(--bf-coral)",
+                  }}
+                >
                   {error}
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                  <label
+                    className="block text-xs font-medium mb-1.5"
+                    style={{ color: "var(--bf-text-secondary)" }}
+                  >
                     Nome do gatilho
                   </label>
                   <input
                     type="text"
-                    value={editing.name}
-                    onChange={(e) =>
-                      setEditing({ ...editing, name: e.target.value })
-                    }
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                     placeholder="Ex: Auxiliares do CS2, Ferramentas de Live..."
-                    className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3.5 py-2 text-sm"
+                    className="bf-input w-full px-3 py-2 text-sm"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                  <label
+                    className="block text-xs font-medium mb-1.5"
+                    style={{ color: "var(--bf-text-secondary)" }}
+                  >
                     Perfil (opcional)
                   </label>
                   <select
-                    value={editing.profileId ?? ""}
+                    value={draft.profileId ?? ""}
                     onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        profileId: e.target.value || null,
-                      })
+                      setDraft({ ...draft, profileId: e.target.value || null })
                     }
-                    className="w-full rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-sm"
+                    className="bf-input w-full px-3 py-2 text-sm"
                   >
                     <option value="">Sem perfil</option>
                     {snapshot.config.profiles.map((p) => (
@@ -444,20 +421,27 @@ export function CompanionsView({
                 </div>
               </div>
 
-              {/* Primary Trigger Process */}
-              <div className="rounded-xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
+              {/* Primary Trigger */}
+              <div
+                className="rounded-xl p-4 space-y-3"
+                style={{
+                  backgroundColor: "var(--bf-surface)",
+                  border: "1px solid var(--bf-border)",
+                }}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  <span className="text-xs font-semibold" style={{ color: "var(--bf-text)" }}>
                     Programa Principal Monitorado (.exe)
-                  </label>
+                  </span>
                   <button
                     type="button"
                     onClick={() => setShowRunningPicker((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-500 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                    style={{ color: "var(--bf-accent)" }}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     {showRunningPicker
-                      ? "Ocultar processos abertos"
+                      ? "Ocultar processos"
                       : "Escolher de apps rodando agora"}
                   </button>
                 </div>
@@ -465,49 +449,59 @@ export function CompanionsView({
                 <div className="flex gap-2">
                   <input
                     type="text"
-                    value={editing.triggerProcessName}
+                    value={draft.triggerProcessName}
                     onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        triggerProcessName: e.target.value,
-                      })
+                      setDraft({ ...draft, triggerProcessName: e.target.value })
                     }
-                    placeholder="Ex: cs2.exe, VALORANT-Win64-Shipping.exe, eldenring.exe"
-                    className="flex-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-3 py-2 text-xs font-mono"
+                    placeholder="Ex: cs2.exe, eldenring.exe"
+                    className="bf-input flex-1 px-3 py-2 text-xs font-mono"
                   />
                   <button
                     type="button"
                     onClick={handleBrowseTriggerExe}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 px-3 py-2 text-xs font-medium cursor-pointer"
+                    className="bf-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
                   >
-                    <FolderOpen className="w-4 h-4" />
+                    <FolderOpen className="w-3.5 h-3.5" />
                     Selecionar .exe
                   </button>
                 </div>
 
                 {showRunningPicker && (
-                  <div className="max-h-36 overflow-y-auto rounded-lg border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800 bg-white dark:bg-zinc-900">
+                  <div
+                    className="max-h-40 overflow-y-auto rounded-lg divide-y"
+                    style={{
+                      backgroundColor: "var(--bf-field)",
+                      border: "1px solid var(--bf-border)",
+                    }}
+                  >
                     {runningApps.map((app) => (
                       <button
                         key={app.processName}
                         type="button"
                         onClick={() => {
-                          setEditing({
-                            ...editing,
+                          setDraft({
+                            ...draft,
                             triggerProcessName: app.processName,
                             triggerExecutablePath: app.executablePath ?? null,
-                            name: editing.name.trim()
-                              ? editing.name
+                            name: draft.name.trim()
+                              ? draft.name
                               : `Auxiliares de ${app.processName.replace(/\.exe$/i, "")}`,
                           });
                           setShowRunningPicker(false);
                         }}
-                        className="w-full px-3 py-2 text-left text-xs hover:bg-indigo-500/15 flex items-center justify-between cursor-pointer"
+                        className="w-full px-3 py-2 text-left text-xs flex items-center justify-between cursor-pointer hover:opacity-90"
+                        style={{ borderColor: "var(--bf-border)" }}
                       >
-                        <span className="font-mono font-semibold">
+                        <span
+                          className="font-mono font-semibold"
+                          style={{ color: "var(--bf-text)" }}
+                        >
                           {app.processName}
                         </span>
-                        <span className="text-[11px] text-zinc-400 truncate max-w-[55%]">
+                        <span
+                          className="text-[11px] truncate max-w-[55%]"
+                          style={{ color: "var(--bf-text-muted)" }}
+                        >
                           {app.windowTitle ?? app.executablePath ?? ""}
                         </span>
                       </button>
@@ -516,61 +510,96 @@ export function CompanionsView({
                 )}
               </div>
 
-              {/* Companions list */}
+              {/* Companions */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-                    Programas Auxiliares (abrem/fecham junto com o principal)
+                  <span className="text-xs font-semibold" style={{ color: "var(--bf-text)" }}>
+                    Programas Auxiliares ({draft.companions.length})
                   </span>
                   <button
                     type="button"
                     onClick={() =>
-                      setEditing({
-                        ...editing,
-                        companions: [
-                          ...editing.companions,
-                          makeEmptyCompanion(),
-                        ],
+                      setDraft({
+                        ...draft,
+                        companions: [...draft.companions, makeEmptyCompanion()],
                       })
                     }
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-500 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold cursor-pointer"
+                    style={{ color: "var(--bf-accent)" }}
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Adicionar auxiliar
                   </button>
                 </div>
 
-                {editing.companions.map((comp, idx) => (
+                {draft.companions.map((comp, idx) => (
                   <div
                     key={comp.id}
-                    className="rounded-xl bg-zinc-50 dark:bg-zinc-950/70 border border-zinc-200 dark:border-zinc-800 p-4 space-y-3"
+                    className="rounded-xl p-4 space-y-3"
+                    style={{
+                      backgroundColor: "var(--bf-surface)",
+                      border: "1px solid var(--bf-border)",
+                    }}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-indigo-500">
+                      <span
+                        className="font-mono text-xs font-bold"
+                        style={{ color: "var(--bf-accent)" }}
+                      >
                         Auxiliar #{idx + 1}
                       </span>
-                      {editing.companions.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditing({
-                              ...editing,
-                              companions: editing.companions.filter(
-                                (_, i) => i !== idx
-                              ),
-                            })
-                          }
-                          className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+
+                      <div className="flex items-center gap-1">
+                        {draft.id && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onRunCompanion(draft.id, comp.id)}
+                              className="bf-btn-ghost p-1.5 cursor-pointer"
+                              style={{ color: "var(--bf-mint)" }}
+                              title="Testar abertura"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCloseCompanion(draft.id, comp.id)}
+                              className="bf-btn-ghost p-1.5 cursor-pointer"
+                              style={{ color: "var(--bf-coral)" }}
+                              title="Encerrar auxiliar"
+                            >
+                              <Square className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        {draft.companions.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                companions: draft.companions.filter(
+                                  (_, i) => i !== idx
+                                ),
+                              })
+                            }
+                            className="bf-btn-ghost p-1.5 cursor-pointer"
+                            style={{ color: "var(--bf-coral)" }}
+                            title="Remover auxiliar"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       <div>
-                        <label className="block text-[11px] text-zinc-500 mb-1">
-                          Nome do auxiliar
+                        <label
+                          className="block text-[11px] mb-1"
+                          style={{ color: "var(--bf-text-muted)" }}
+                        >
+                          Nome
                         </label>
                         <input
                           type="text"
@@ -578,22 +607,23 @@ export function CompanionsView({
                           onChange={(e) =>
                             updateCompanion(idx, { name: e.target.value })
                           }
-                          placeholder="Ex: Discord, Overwolf, OBS..."
-                          className="w-full rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1.5 text-xs"
+                          placeholder="Discord, OBS..."
+                          className="bf-input w-full px-2.5 py-1.5 text-xs"
                         />
                       </div>
 
                       <div className="sm:col-span-2">
-                        <label className="block text-[11px] text-zinc-500 mb-1">
+                        <label
+                          className="block text-[11px] mb-1"
+                          style={{ color: "var(--bf-text-muted)" }}
+                        >
                           Executável (.exe / .lnk)
                         </label>
                         <div className="flex gap-1.5">
                           <input
                             type="text"
                             value={
-                              comp.target.kind === "desktop"
-                                ? comp.target.path
-                                : ""
+                              comp.target.kind === "desktop" ? comp.target.path : ""
                             }
                             onChange={(e) =>
                               updateCompanion(idx, {
@@ -612,13 +642,13 @@ export function CompanionsView({
                                 },
                               })
                             }
-                            placeholder="C:\Program Files\...\auxiliar.exe"
-                            className="flex-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-mono"
+                            placeholder="C:\Program Files\...\app.exe"
+                            className="bf-input flex-1 px-2.5 py-1.5 text-xs font-mono"
                           />
                           <button
                             type="button"
                             onClick={() => handleBrowseCompanionExe(idx)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-200 dark:bg-zinc-800 text-xs cursor-pointer"
+                            className="bf-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs cursor-pointer"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
                             Procurar
@@ -629,9 +659,12 @@ export function CompanionsView({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
-                        <label className="flex items-center gap-1 text-[11px] text-zinc-500 mb-1">
+                        <label
+                          className="flex items-center gap-1 text-[11px] mb-1"
+                          style={{ color: "var(--bf-text-muted)" }}
+                        >
                           <Terminal className="w-3 h-3" />
-                          Linha de comando / argumentos (opcional)
+                          Argumentos (opcional)
                         </label>
                         <input
                           type="text"
@@ -658,13 +691,16 @@ export function CompanionsView({
                             })
                           }
                           placeholder="--minimized --start-replay-buffer"
-                          className="w-full rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-mono"
+                          className="bf-input w-full px-2.5 py-1.5 text-xs font-mono"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[11px] text-zinc-500 mb-1">
-                          Processo p/ encerrar (opcional — auto)
+                        <label
+                          className="block text-[11px] mb-1"
+                          style={{ color: "var(--bf-text-muted)" }}
+                        >
+                          Processo p/ encerrar (opcional)
                         </label>
                         <input
                           type="text"
@@ -690,15 +726,21 @@ export function CompanionsView({
                               },
                             })
                           }
-                          placeholder="Ex: obs64.exe"
-                          className="w-full rounded-lg bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-mono"
+                          placeholder="Automático (ex: obs64.exe)"
+                          className="bf-input w-full px-2.5 py-1.5 text-xs font-mono"
                         />
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-zinc-200 dark:border-zinc-800">
+                    <div
+                      className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2.5"
+                      style={{ borderTop: "1px solid var(--bf-border)" }}
+                    >
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{ color: "var(--bf-text-secondary)" }}
+                        >
                           <input
                             type="checkbox"
                             checked={comp.autoLaunch}
@@ -707,13 +749,16 @@ export function CompanionsView({
                                 autoLaunch: e.target.checked,
                               })
                             }
-                            className="accent-emerald-500"
+                            className="accent-[#E5A91A]"
                           />
-                          <span>Iniciar junto</span>
+                          Iniciar junto
                         </label>
                         {comp.autoLaunch && (
-                          <div className="inline-flex items-center gap-1 text-zinc-500">
-                            <span>delay:</span>
+                          <div
+                            className="inline-flex items-center gap-1"
+                            style={{ color: "var(--bf-text-muted)" }}
+                          >
+                            <span>delay</span>
                             <input
                               type="number"
                               min={0}
@@ -727,7 +772,7 @@ export function CompanionsView({
                                   ),
                                 })
                               }
-                              className="w-14 rounded bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-1.5 py-0.5 text-xs font-mono text-zinc-900 dark:text-zinc-100"
+                              className="bf-input w-14 px-1.5 py-0.5 text-xs font-mono tabular"
                             />
                             <span>s</span>
                           </div>
@@ -735,7 +780,10 @@ export function CompanionsView({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <label
+                          className="inline-flex items-center gap-1.5 cursor-pointer"
+                          style={{ color: "var(--bf-text-secondary)" }}
+                        >
                           <input
                             type="checkbox"
                             checked={comp.autoCloseOnExit}
@@ -744,13 +792,16 @@ export function CompanionsView({
                                 autoCloseOnExit: e.target.checked,
                               })
                             }
-                            className="accent-amber-500"
+                            className="accent-[#E5A91A]"
                           />
-                          <span>Fechar ao sair</span>
+                          Fechar ao sair
                         </label>
                         {comp.autoCloseOnExit && (
-                          <div className="inline-flex items-center gap-1 text-zinc-500">
-                            <span>delay:</span>
+                          <div
+                            className="inline-flex items-center gap-1"
+                            style={{ color: "var(--bf-text-muted)" }}
+                          >
+                            <span>delay</span>
                             <input
                               type="number"
                               min={0}
@@ -764,7 +815,7 @@ export function CompanionsView({
                                   ),
                                 })
                               }
-                              className="w-14 rounded bg-white dark:bg-zinc-900 border border-zinc-300 dark:border-zinc-800 px-1.5 py-0.5 text-xs font-mono text-zinc-900 dark:text-zinc-100"
+                              className="bf-input w-14 px-1.5 py-0.5 text-xs font-mono tabular"
                             />
                             <span>s</span>
                           </div>
@@ -774,27 +825,67 @@ export function CompanionsView({
                   </div>
                 ))}
               </div>
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setEditing(null)}
-                  className="px-4 py-2 rounded-xl text-sm text-zinc-500 hover:bg-zinc-800 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
-                >
-                  {saving ? "Salvando..." : "Salvar Gatilho"}
-                </button>
+            <div
+              className="px-6 py-3.5 flex items-center justify-between gap-3 shrink-0"
+              style={{
+                borderTop: "1px solid var(--bf-border)",
+                backgroundColor: "var(--bf-pane)",
+              }}
+            >
+              <div>
+                {draft.id && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onDeleteTrigger(draft.id);
+                      setSelectedId(null);
+                    }}
+                    className="bf-btn-ghost inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs cursor-pointer"
+                    style={{ color: "var(--bf-coral)" }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Excluir gatilho
+                  </button>
+                )}
               </div>
-            </form>
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="bf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saving ? "Salvando..." : "Salvar Gatilho"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-3">
+            <h2
+              className="text-lg font-semibold tracking-tight"
+              style={{ color: "var(--bf-text)" }}
+            >
+              Automatize auxiliares de jogos e ferramentas
+            </h2>
+            <p
+              className="text-sm max-w-md"
+              style={{ color: "var(--bf-text-muted)" }}
+            >
+              Detecte quando <code className="font-mono">cs2.exe</code> ou outro programa abre e dispare Discord, OBS ou overlays com atraso e fechamento automático.
+            </p>
+            <button
+              type="button"
+              onClick={startNew}
+              className="bf-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Criar Primeiro Gatilho
+            </button>
           </div>
-        </div>
-      )}
+        )}
+      </section>
     </div>
   );
 }
